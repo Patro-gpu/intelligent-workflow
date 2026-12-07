@@ -33,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     challenge_p = subparsers.add_parser("challenge", help="Freeze a claim and generate Round-1 blind review plan.")
-    challenge_p.add_argument("--data", required=True, help="Path to CSV inside allowed roots")
+    challenge_p.add_argument("--data", required=True, help="Path to CSV/XLSX inside allowed roots")
+    challenge_p.add_argument("--sheet", default=None, help="Optional worksheet name for .xlsx input")
     challenge_p.add_argument("--claim", required=True, help="Natural-language claim to audit")
     challenge_p.add_argument("--claim-id", default="claim_cli", help="Claim identifier")
     challenge_p.add_argument("--context", default="", help="Optional context notes")
@@ -50,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                 REPO_ROOT / "data/fixtures_full",
             ]
         )
-        profile = registry.register_csv(data_path)
+        profile = registry.register_table(data_path, sheet_name=args.sheet)
         router = LLMRouter(mock_mode=not args.live)
 
         claim_spec = freeze_claim(
@@ -71,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
             "dataset_id": profile.dataset_id,
             "model_diversity_lost": diversity_lost,
             "issue_count": len(issues),
+            "primary_checks": [i.model_dump(mode="json") for i in primary_out.issues],
+            "challenger_objections": [i.model_dump(mode="json") for i in challenger_out.issues],
             "planned_task_count": len(tasks),
             "skipped_duplicate_tasks": skipped,
             "planned_tasks": [t.model_dump(mode="json") for t in tasks],

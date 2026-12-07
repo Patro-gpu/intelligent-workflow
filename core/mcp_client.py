@@ -32,6 +32,7 @@ class StatMCPClient:
         data_path: str | Path | None = None,
         dataset_id: str | None = None,
         dataset_hash: str | None = None,
+        sheet_name: str | None = None,
         run_id: str = "default_run",
         output_root: str | Path | None = None,
         allowed_roots: Sequence[str | Path] | None = None,
@@ -45,6 +46,8 @@ class StatMCPClient:
             args.extend(["--dataset-id", dataset_id])
         if dataset_hash is not None:
             args.extend(["--dataset-hash", dataset_hash])
+        if sheet_name is not None:
+            args.extend(["--sheet", sheet_name])
         if output_root is not None:
             args.extend(["--output-root", str(Path(output_root).absolute())])
         if allowed_roots is not None:

@@ -18,12 +18,25 @@ dependencies = [
     "openai>=1.30",
     "mcp>=1.0,<2",  # the FastMCP server and stdio client use the SDK v1 API
     "jsonschema>=4.20",
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
     "pytest>=8.0",
 ]
+
+[project.scripts]
+shuzheng-inspect = "skills.skill_1_data_profiler.cli:main"
+shuzheng-verify = "skills.skill_2_stat_mcp.cli:main"
+shuzheng-challenge = "skills.skill_3_claim_planner.cli:main"
+shuzheng-report = "skills.skill_4_evidence_auditor.cli:main"
+shuzheng-audit = "workflows.cli:main"
 
 [project.optional-dependencies]
 ui = [
     "streamlit>=1.35",
+]
+oa = [
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
 ]
 
 [tool.setuptools.packages.find]

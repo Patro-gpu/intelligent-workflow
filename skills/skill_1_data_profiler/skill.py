@@ -96,14 +96,18 @@ def inspect_csv(
     file_path: str | Path,
     *,
     dataset_id: Optional[str] = None,
+    sheet_name: Optional[str] = None,
     registry: Optional[DatasetRegistry] = None,
 ) -> Dict[str, Any]:
-    """独立体检入口：只读注册 CSV 并返回 `DatasetProfile` 与脱敏质量摘要。"""
+    """独立体检入口：只读注册 CSV/XLSX 并返回 `DatasetProfile` 与脱敏质量摘要。"""
     active_registry = registry or build_default_registry()
-    profile = active_registry.register_csv(file_path, dataset_id=dataset_id)
+    profile = active_registry.register_table(file_path, dataset_id=dataset_id, sheet_name=sheet_name)
     df = active_registry.get_dataframe(profile.dataset_id)
     summary = compute_column_summaries(df, profile)
     return {
         "profile": profile.model_dump(mode="json"),
         "summary": summary,
     }
+
+
+inspect_dataset = inspect_csv

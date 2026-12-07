@@ -10,6 +10,7 @@ r"""Skill 4: 确定性规则裁决与证据链核验报告（`skill_4_evidence_a
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import ValidationError
@@ -537,3 +538,172 @@ def render_markdown_report(
         ]
     )
     return "\n".join(lines)
+
+
+def load_audit_input(input_path: str | Path) -> Tuple[ClaimSpec, WorkflowState]:
+    """加载 Skill 4 审计输入：同时兼容主工作流 `state_bundle.json` 与独立通用 JSON / CSV 证据清单。"""
+    import csv
+    import hashlib
+    import json
+
+    from core.schema import IssueItem
+
+    path = Path(input_path)
+    suffix = path.suffix.lower()
+
+    if suffix == ".csv":
+        with path.open("r", encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        if not rows:
+            raise ValueError(f"Standalone evidence CSV is empty: {path}")
+
+        first = rows[0]
+        claim_id = (first.get("claim_id") or "claim_standalone_csv").strip()
+        raw_text = (first.get("claim_text") or first.get("raw_text") or "").strip()
+        if not raw_text:
+            raise ValueError("Standalone CSV must include non-empty 'claim_text' or 'raw_text'")
+        claim_type_str = (first.get("claim_type") or "magnitude").strip()
+        metric = (first.get("metric") or "target_metric").strip()
+        direction = (first.get("direction") or "").strip() or None
+        target_raw = (first.get("target_value") or "").strip()
+        target_value = float(target_raw) if target_raw else None
+        unit = (first.get("unit") or "").strip() or None
+
+        claim_spec = ClaimSpec(
+            claim_id=claim_id,
+            raw_text=raw_text,
+            claim_type=ClaimType(claim_type_str),
+            metric=metric,
+            direction=direction,
+            target_value=target_value,
+            unit=unit,
+            scope_id=(first.get("scope_id") or "global").strip() or "global",
+            context_notes=(first.get("context_notes") or "").strip(),
+        )
+        dataset_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        ev_map: Dict[str, EvidenceRecord] = {}
+        for idx, row in enumerate(rows, start=1):
+            ev_id = (row.get("evidence_id") or f"ev_csv_{idx:02d}").strip()
+            res_raw = (row.get("result_json") or "{}").strip()
+            result_dict = json.loads(res_raw) if res_raw else {}
+            sample_raw = (row.get("sample_size") or "").strip()
+            sample_size = int(float(sample_raw)) if sample_raw else None
+            lim_raw = (row.get("limitations") or "").strip()
+            limitations = [s.strip() for s in lim_raw.split(";") if s.strip()] if lim_raw else []
+            ev_map[ev_id] = EvidenceRecord(
+                evidence_id=ev_id,
+                claim_id=claim_id,
+                dataset_hash=dataset_hash,
+                tool_id=(row.get("tool_id") or "group_compare").strip(),
+                execution_status="ok",
+                scope_id=(row.get("scope_id") or "global").strip() or "global",
+                sample_size=sample_size,
+                result=result_dict,
+                applicable=True,
+                limitations=limitations,
+            )
+        state = WorkflowState(
+            run_id=f"standalone_{path.stem}",
+            claim_id=claim_id,
+            dataset_hash=dataset_hash,
+            evidence=ev_map,
+        )
+        return claim_spec, state
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    # 模式 1：100% 向后兼容主工作流完整状态包
+    if "claim_spec" in raw and "workflow_state" in raw:
+        return ClaimSpec.model_validate(raw["claim_spec"]), WorkflowState.model_validate(raw["workflow_state"])
+
+    # 模式 2：独立通用轻量 JSON 指标核验证据清单
+    claim_block = raw.get("claim")
+    if isinstance(claim_block, dict):
+        claim_spec = ClaimSpec.model_validate(
+            {
+                "claim_id": claim_block.get("claim_id", "claim_standalone"),
+                "raw_text": claim_block.get("raw_text") or claim_block.get("text", ""),
+                "claim_type": claim_block.get("claim_type", "magnitude"),
+                "metric": claim_block.get("metric", "target_metric"),
+                "direction": claim_block.get("direction"),
+                "target_value": claim_block.get("target_value"),
+                "unit": claim_block.get("unit"),
+                "scope_id": claim_block.get("scope_id", "global"),
+                "time_window": claim_block.get("time_window"),
+                "context_notes": claim_block.get("context_notes", ""),
+                "sub_claims": claim_block.get("sub_claims", []),
+            }
+        )
+    elif "claim_text" in raw:
+        claim_spec = ClaimSpec(
+            claim_id=raw.get("claim_id", "claim_standalone"),
+            raw_text=str(raw["claim_text"]),
+            claim_type=ClaimType(raw.get("claim_type", "magnitude")),
+            metric=str(raw.get("metric", "target_metric")),
+            direction=raw.get("direction"),
+            target_value=raw.get("target_value"),
+            unit=raw.get("unit"),
+            scope_id=str(raw.get("scope_id", "global")),
+            context_notes=str(raw.get("context_notes", "")),
+        )
+    else:
+        raise ValueError(
+            "Unsupported input JSON format. Provide either {claim_spec, workflow_state} or standalone {claim, evidences}."
+        )
+
+    dataset_hash = str(raw.get("dataset_hash") or hashlib.sha256(path.read_bytes()).hexdigest())
+    run_id = str(raw.get("run_id") or f"standalone_{path.stem}")
+
+    ev_map = {}
+    for idx, item in enumerate(raw.get("evidences", []), start=1):
+        ev_id = str(item.get("evidence_id") or f"ev_standalone_{idx:02d}")
+        ev_map[ev_id] = EvidenceRecord(
+            evidence_id=ev_id,
+            claim_id=claim_spec.claim_id,
+            dataset_hash=str(item.get("dataset_hash") or dataset_hash),
+            tool_id=str(item.get("tool_id", "group_compare")),
+            tool_version=str(item.get("tool_version", "1.0")),
+            execution_status=item.get("execution_status", "ok"),
+            estimand=str(item.get("estimand", "")),
+            scope_id=str(item.get("scope_id", "global")),
+            sample_size=item.get("sample_size"),
+            unit=item.get("unit"),
+            result=dict(item.get("result", {})),
+            applicable=bool(item.get("applicable", True)),
+            assumption_checks=dict(item.get("assumption_checks", {})),
+            limitations=list(item.get("limitations", [])),
+        )
+
+    issue_map = {}
+    for idx, iss in enumerate(raw.get("issues", []), start=1):
+        iss_id = str(iss.get("issue_id") or f"iss_standalone_{idx:02d}")
+        issue_map[iss_id] = IssueItem(
+            issue_id=iss_id,
+            issue_type=str(iss.get("issue_type", "missing_field")),
+            target_claim_id=claim_spec.claim_id,
+            scope_id=str(iss.get("scope_id", "global")),
+            rule_id=str(iss.get("rule_id", "R_STANDALONE")),
+            status=IssueStatus(iss.get("status", "open")),
+            rationale=str(iss.get("rationale", "")),
+            evidence_ids=list(iss.get("evidence_ids", [])),
+        )
+
+    state = WorkflowState(
+        run_id=run_id,
+        claim_id=claim_spec.claim_id,
+        dataset_hash=dataset_hash,
+        evidence=ev_map,
+        issues=issue_map,
+    )
+    return claim_spec, state
+
+
+def export_docx_report(
+    claim_spec: ClaimSpec,
+    verdict: AuditVerdict,
+    state: WorkflowState,
+    output_path: str | Path,
+) -> Path:
+    """导出正式排版 Word（`.docx`）审计报告。"""
+    from core.office_io import export_audit_docx
+
+    return export_audit_docx(claim_spec, verdict, state, output_path)

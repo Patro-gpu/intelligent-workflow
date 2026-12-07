@@ -127,6 +127,7 @@ def main() -> None:  # pragma: no cover
     parser.add_argument("--data", type=Path)
     parser.add_argument("--dataset-id")
     parser.add_argument("--dataset-hash")
+    parser.add_argument("--sheet", default=None)
     parser.add_argument("--run-id", default="default_run")
     parser.add_argument("--read-root", type=Path, action="append")
     parser.add_argument("--output-root", type=Path)
@@ -140,7 +141,7 @@ def main() -> None:  # pragma: no cover
     )
     engine = StatAuditEngine(registry=registry, output_root=args.output_root or REPO_ROOT / sandbox["output_root"])
     if args.data is not None:
-        profile = engine.register_dataset(args.data, dataset_id=args.dataset_id)
+        profile = engine.register_dataset(args.data, dataset_id=args.dataset_id, sheet_name=args.sheet)
         if args.dataset_hash is not None and profile["dataset_hash"] != args.dataset_hash:
             raise SecurityError("Dataset changed since audit initialization")
     server = build_mcp_server(engine, run_id=args.run_id)
