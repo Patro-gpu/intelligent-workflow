@@ -27,13 +27,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shuzheng Audit bounded state-machine CLI (/audit).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    audit_p = subparsers.add_parser("audit", help="Audit a business claim against a CSV dataset.")
-    audit_p.add_argument("--data", required=True, help="Path to CSV inside allowed read roots")
+    audit_p = subparsers.add_parser("audit", help="Audit a business claim against a CSV or XLSX dataset.")
+    audit_p.add_argument("--data", required=True, help="Path to CSV/XLSX inside allowed read roots")
+    audit_p.add_argument("--sheet", default=None, help="Optional worksheet name for .xlsx input (default: first sheet)")
     audit_p.add_argument("--claim", required=True, help="Natural-language claim to verify")
     audit_p.add_argument("--context", default="", help="Optional context notes")
     audit_p.add_argument("--budget", type=float, default=None, help="Optional lower task budget in CNY")
     audit_p.add_argument("--trace", action="store_true", help="Print execution trace summary")
     audit_p.add_argument("--enable-final-judge", action="store_true", help="Enable optional blinded final judge")
+    audit_p.add_argument("--export-docx", action="store_true", default=False, help="Also export Word report.docx")
     audit_p.add_argument("--live", action="store_true", help="Use live LLM APIs (default: MOCK_MODE=true)")
     audit_p.add_argument("--run-id", default=None, help="Optional run identifier")
 
@@ -48,16 +50,19 @@ def main(argv: list[str] | None = None) -> int:
             data_path=args.data,
             raw_claim=args.claim,
             context_notes=args.context,
+            sheet_name=args.sheet,
             run_id=args.run_id,
             budget_cny=args.budget,
             persist_outputs=True,
+            export_docx=args.export_docx,
         )
         verdict = result["verdict"]
         print(result["report_markdown"])
         if args.trace:
             print("\n=== Execution Trace ===")
             print(json.dumps(result["trace"], indent=2, ensure_ascii=False))
-        print(f"\nOutputs saved to: {result['output_dir']} | Verdict: {verdict.status.value}")
+        docx_note = f" | DOCX: {result['docx_path']}" if result.get("docx_path") else ""
+        print(f"\nOutputs saved to: {result['output_dir']}{docx_note} | Verdict: {verdict.status.value}")
         return 0
     return 1
 

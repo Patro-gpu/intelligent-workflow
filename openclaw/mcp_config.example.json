@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "shuzheng-stat-mcp": {
+      "transport": "stdio",
+      "command": "python",
+      "args": [
+        "-m",
+        "skills.skill_2_stat_mcp.server"
+      ],
+      "cwd": "${PROJECT_ROOT}",
+      "env": {
+        "PYTHONPATH": "${PROJECT_ROOT}"
+      },
+      "description": "数证 Audit 白名单受控统计 MCP Server（仅暴露 5 个确定性统计工具，严禁 eval/exec/query，无需 API Key）"
+    }
+  }
+}

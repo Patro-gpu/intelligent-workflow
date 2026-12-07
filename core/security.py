@@ -130,13 +130,26 @@ class DatasetRegistry:
         self,
         file_path: str | Path,
         dataset_id: Optional[str] = None,
+        *,
+        sheet_name: Optional[str] = None,
     ) -> DatasetProfile:
-        """安全校验、只读加载 CSV 并注册内部安全列 ID（`col_01`...）。"""
+        """安全校验、只读加载 CSV 或 XLSX 并注册内部安全列 ID（`col_01`...）。"""
+        return self.register_table(file_path, dataset_id=dataset_id, sheet_name=sheet_name)
+
+    def register_table(
+        self,
+        file_path: str | Path,
+        dataset_id: Optional[str] = None,
+        *,
+        sheet_name: Optional[str] = None,
+    ) -> DatasetProfile:
+        """统一只读表格注册入口：支持 `.csv` 与 `.xlsx`，强制路径防穿越与 `col_01..` 列名隔离。"""
         safe_path = resolve_safe_path(file_path, self.allowed_roots)
-        if safe_path.suffix.lower() != ".csv":
-            raise SecurityError("Only uncompressed CSV inputs are accepted")
+        suffix = safe_path.suffix.lower()
+        if suffix not in (".csv", ".xlsx"):
+            raise SecurityError(f"Unsupported table format '{suffix}'. Allowed: .csv, .xlsx")
         if not safe_path.exists() or not safe_path.is_file():
-            raise SecurityError(f"CSV file does not exist or is not a regular file: {safe_path}")
+            raise SecurityError(f"Data file does not exist or is not a regular file: {safe_path}")
 
         file_size = safe_path.stat().st_size
         if file_size > self.max_file_size_bytes:
@@ -148,25 +161,31 @@ class DatasetRegistry:
             raw_bytes = stream.read(self.max_file_size_bytes + 1)
         if len(raw_bytes) > self.max_file_size_bytes:
             raise SecurityError("File exceeds byte limit")
-        dataset_hash = hashlib.sha256(raw_bytes).hexdigest()
+        hash_input = raw_bytes if not sheet_name else raw_bytes + f"::{sheet_name}".encode("utf-8")
+        dataset_hash = hashlib.sha256(hash_input).hexdigest()
 
-        # Bound the dimensions before pandas allocates columns. Hash and parse the same snapshot.
-        width = None
-        try:
-            with TextIOWrapper(BytesIO(raw_bytes), encoding="utf-8-sig", newline="") as stream:
-                rows = (row for row in csv.reader(stream, strict=True) if row)
-                for index, row in enumerate(rows):
-                    if index > self.max_rows:
-                        raise SecurityError(f"Row count exceeds limit of {self.max_rows}")
-                    if width is None:
-                        width = len(row)
-                        if width > self.max_cols:
-                            raise SecurityError(f"Column count exceeds limit of {self.max_cols}")
-                    elif len(row) > width:
-                        raise SecurityError("Row contains fields outside the CSV header")
-        except (csv.Error, UnicodeError) as exc:
-            raise SecurityError("Invalid UTF-8 CSV input") from exc
-        df = pd.read_csv(BytesIO(raw_bytes), nrows=self.max_rows + 1)
+        if suffix == ".xlsx":
+            from core.office_io import read_xlsx_to_dataframe
+
+            df = read_xlsx_to_dataframe(safe_path, sheet_name=sheet_name)
+        else:
+            # Bound the dimensions before pandas allocates columns. Hash and parse the same snapshot.
+            width = None
+            try:
+                with TextIOWrapper(BytesIO(raw_bytes), encoding="utf-8-sig", newline="") as stream:
+                    rows = (row for row in csv.reader(stream, strict=True) if row)
+                    for index, row in enumerate(rows):
+                        if index > self.max_rows:
+                            raise SecurityError(f"Row count exceeds limit of {self.max_rows}")
+                        if width is None:
+                            width = len(row)
+                            if width > self.max_cols:
+                                raise SecurityError(f"Column count exceeds limit of {self.max_cols}")
+                        elif len(row) > width:
+                            raise SecurityError("Row contains fields outside the CSV header")
+            except (csv.Error, UnicodeError) as exc:
+                raise SecurityError("Invalid UTF-8 CSV input") from exc
+            df = pd.read_csv(BytesIO(raw_bytes), nrows=self.max_rows + 1)
         row_count, col_count = df.shape
         if row_count > self.max_rows:
             raise SecurityError(f"Row count {row_count} exceeds limit of {self.max_rows}")

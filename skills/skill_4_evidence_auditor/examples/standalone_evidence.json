@@ -1,0 +1,66 @@
+{
+  "mode": "standalone_evidence",
+  "run_id": "standalone_promo_audit_01",
+  "claim": {
+    "claim_id": "claim_promo_standalone",
+    "raw_text": "发放消费券使商户日均订单增加了 48 单。",
+    "claim_type": "causal",
+    "metric": "orders_mean_diff",
+    "direction": "increase",
+    "target_value": 48.0,
+    "unit": "orders",
+    "scope_id": "global",
+    "context_notes": "独立通用模式示例：直接输入外部统计工具或人工复算产出的指标核验证据清单，无需依赖团队主工作流状态包。"
+  },
+  "evidences": [
+    {
+      "evidence_id": "ev_standalone_overall",
+      "tool_id": "group_compare",
+      "scope_id": "global",
+      "sample_size": 200,
+      "result": {
+        "treated_group": "1",
+        "control_group": "0",
+        "treated_stat": 154.0,
+        "control_stat": 106.0,
+        "diff": 48.0,
+        "p_value": 0.0001
+      },
+      "limitations": []
+    },
+    {
+      "evidence_id": "ev_standalone_stratified",
+      "tool_id": "group_compare",
+      "scope_id": "stratified:col_03",
+      "sample_size": 200,
+      "result": {
+        "diff": 48.0,
+        "stratify_col_id": "col_03",
+        "strata": [
+          {
+            "stratum": "0",
+            "treated_n": 20,
+            "control_n": 80,
+            "treated_stat": 90.0,
+            "control_stat": 90.0,
+            "diff": 0.0,
+            "p_value": 1.0
+          },
+          {
+            "stratum": "1",
+            "treated_n": 80,
+            "control_n": 20,
+            "treated_stat": 170.0,
+            "control_stat": 170.0,
+            "diff": 0.0,
+            "p_value": 1.0
+          }
+        ]
+      },
+      "limitations": [
+        "按同期大促分层后，大促组与非大促组内部发券差值均严格归 0（典型辛普森悖论），原始 +48 单差异完全由大促混淆驱动。"
+      ]
+    }
+  ],
+  "issues": []
+}

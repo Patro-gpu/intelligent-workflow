@@ -267,9 +267,11 @@ class AuditWorkflowRunner:
         raw_claim: str,
         claim_spec: Optional[ClaimSpec] = None,
         context_notes: str = "",
+        sheet_name: Optional[str] = None,
         run_id: Optional[str] = None,
         budget_cny: Optional[float] = None,
         persist_outputs: bool = True,
+        export_docx: bool = False,
         initial_conflict_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """运行完整 6 阶段有界状态机，返回 `state`, `verdict`, `report_markdown`, `trace`, `output_dir`。"""
@@ -314,18 +316,27 @@ class AuditWorkflowRunner:
             )
             return self._finalize(empty_claim, state, trace, persist_outputs=persist_outputs)
 
-        profile = self.registry.register_csv(data_path)
+        profile = self.registry.register_table(data_path, sheet_name=sheet_name)
         claim_id = f"claim_{assigned_run_id[-6:]}"
         try:
-            frozen_claim = claim_spec or freeze_claim(raw_claim, claim_id=claim_id, context_notes=context_notes,
-                                                       router=self.router)
+            frozen_claim = claim_spec or freeze_claim(
+                raw_claim,
+                claim_id=claim_id,
+                context_notes=context_notes,
+                router=self.router,
+            )
         except BudgetExceededError:
             placeholder = ClaimSpec(claim_id=claim_id, raw_text=raw_claim, claim_type="descriptive", metric="unknown")
-            stopped = WorkflowState(run_id=assigned_run_id, claim_id=claim_id, dataset_hash=profile.dataset_hash,
-                                    critical_gap=True, stop_reason="BUDGET_EXCEEDED",
-                                    remaining_tool_calls=self.max_tool_calls)
+            stopped = WorkflowState(
+                run_id=assigned_run_id,
+                claim_id=claim_id,
+                dataset_hash=profile.dataset_hash,
+                critical_gap=True,
+                stop_reason="BUDGET_EXCEEDED",
+                remaining_tool_calls=self.max_tool_calls,
+            )
             trace.append({"stage": "INIT", "event": "budget_exceeded"})
-            return self._finalize(placeholder, stopped, trace, persist_outputs=persist_outputs)
+            return self._finalize(placeholder, stopped, trace, persist_outputs=persist_outputs, export_docx=export_docx)
         state = WorkflowState(
             run_id=assigned_run_id,
             round=1,
@@ -390,17 +401,22 @@ class AuditWorkflowRunner:
             state.remaining_budget = self.router.remaining_budget_cny
             state.stop_reason = "BUDGET_EXCEEDED"
             trace.append({"stage": "BLIND_REVIEW", "event": "budget_exceeded"})
-            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs)
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
         client = StatMCPClient(
-            data_path=data_path, dataset_id=profile.dataset_id, dataset_hash=profile.dataset_hash,
-            allowed_roots=self.registry.allowed_roots, run_id=assigned_run_id, output_root=self.output_root,
+            data_path=data_path,
+            dataset_id=profile.dataset_id,
+            dataset_hash=profile.dataset_hash,
+            sheet_name=sheet_name,
+            allowed_roots=self.registry.allowed_roots,
+            run_id=assigned_run_id,
+            output_root=self.output_root,
         )
         state = asyncio.run(self._run_reviews(
             client, profile, frozen_claim, state, trace, initial_conflict_override, disputed_issue
         ))
         trace.extend({"stage": "MCP_STDIO", **event} for event in client.timings)
-        return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs)
+        return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
     async def _run_reviews(
         self, client: StatMCPClient, profile: DatasetProfile, frozen_claim: ClaimSpec,
@@ -631,6 +647,7 @@ class AuditWorkflowRunner:
         trace: List[Dict[str, Any]],
         *,
         persist_outputs: bool,
+        export_docx: bool = False,
     ) -> Dict[str, Any]:
         """Stage 6: FINALIZE — 纯确定性 `classify(state)` 与审计报告落盘。"""
         state.remaining_budget = self.router.remaining_budget_cny
@@ -649,6 +666,7 @@ class AuditWorkflowRunner:
         )
 
         out_dir: Optional[Path] = None
+        docx_path: Optional[Path] = None
         if persist_outputs:
             out_dir = sandbox_root(self.output_root / state.run_id)
             report_file = resolve_safe_path(out_dir / "report.md", [out_dir])
@@ -660,10 +678,17 @@ class AuditWorkflowRunner:
             verdict_file.write_text(verdict.model_dump_json(indent=2), encoding="utf-8")
             trace_file.write_text(json.dumps(trace, indent=2, ensure_ascii=False), encoding="utf-8")
 
+            if export_docx:
+                from core.office_io import export_audit_docx
+
+                docx_file = resolve_safe_path(out_dir / "report.docx", [self.output_root])
+                docx_path = export_audit_docx(claim_spec, verdict, state, docx_file)
+
         return {
             "state": state,
             "verdict": verdict,
             "report_markdown": report_md,
             "trace": trace,
             "output_dir": str(out_dir) if out_dir else None,
+            "docx_path": str(docx_path) if docx_path else None,
         }
