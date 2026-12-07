@@ -1,6 +1,6 @@
 # 数证 Audit（Shuzheng Audit）
 
-面向数字经济场景的多 Agent 数据结论审计与证据验证系统（数字经济硕士四人组课程项目）。
+面向数字经济场景的多 Agent 数据结论审计与证据验证系统（硕士研究生课程《数字经济高级专题：智能工作流与多智能体构建》四人组项目）。
 
 > **核心答辩定位**：*ThinkClaw 让多个 AI 通过辩论形成意见；数证 Audit 让多个 AI 通过辩论发现需要验证的问题，再由可追溯证据和确定性规则决定结论是否成立。*
 
@@ -10,11 +10,11 @@
 
 ```mermaid
 flowchart LR
-    U[业务声明 + 只读 CSV] --> S1[1. INIT<br/>Skill 1 体检 + 命题冻结]
+    U[业务声明 + 只读 CSV/XLSX] --> S1[1. INIT<br/>Skill 1 体检 + 命题冻结]
     S1 --> S2[2. BLIND_REVIEW<br/>初审 DeepSeek ‖ 反方豆包<br/>故障降级 Qwen]
     S2 --> S3[3. PLAN_AND_RUN_MCP<br/>request_key 去重 + 5 白名单统计 MCP]
     S3 --> S4{4. RULE_CHECK<br/>确定性状态位路由}
-    S4 -->|决定性反证 / 缺口 / 提前收敛| S6[6. FINALIZE<br/>纯确定性 classify + 报告]
+    S4 -->|决定性反证 / 缺口 / 提前收敛| S6[6. FINALIZE<br/>纯确定性 classify + MD/DOCX 报告]
     S4 -->|第 1 轮存在未决争议| S5A[5A. CROSS_REVIEW<br/>5 枚举增量 / 防复读 NO_PROGRESS]
     S5A --> S3
     S4 -->|12 项门控全过且开启终裁| S5B[5B. FINAL_JUDGE<br/>盲化复核 <=1 次 + 机械核验]
@@ -23,75 +23,81 @@ flowchart LR
 
 ---
 
-## 二、相比 ThinkClaw 的核心升级对比
+## 二、20 份分层基准集消融实测数据（R0 / R1 / R2 / R5）
 
-| 维度 | 传统多 Agent 辩论（ThinkClaw 范式） | 数证 Audit（本系统） |
-| :--- | :--- | :--- |
-| **裁决机制** | 模型投票或由总结模型主观拍板 | **三权分立**：Agent 仅提待验证问题，最终结论由纯确定性函数 `classify(state)` 生成 |
-| **取证方式** | 自由文本推理或开放代码执行 | **5 个白名单确定性统计 MCP**（严禁 `eval`/`exec`/`query`），每条证据带唯一 `evidence_id` |
-| **防幻觉与止损** | 缺字段时易编造理由妥协 | 关键字段/因果缺口直接触发 `insufficient`，**0 次**昂贵终裁调用 |
-| **收敛与预算** | 多轮发散复读、成本不可控 | 强制 6 条不变量：`round<=2`、`judge_calls<=1`、零重复工具、零越权覆盖、硬预算熔断 |
-| **物理安全** | 易受表头 Prompt 注入与公式注入 | 列名强制映射为 `col_01..`、路径 `.resolve()` 防穿越、导出自动转义公式前缀 |
+以下为 `python -m evals.run_ablation --scale full`（20 份分层基准集，含正常有效、分母口径错、大促混淆/辛普森悖论、异常值/子组敏感、缺失因果字段与安全红队）的**离线实测结果**（详见 [`docs/ablation_results_offline.md`](./docs/ablation_results_offline.md)）：
+
+| 系统变体 | 样本数 | 裁决准确率 | 误判 `verified` 率（越低越好） | 缺口止损率（`insufficient`） | 6 不变量合规率 | 平均工具调用 | 模拟费用（CNY） | 在线 `--live` 对比（待补） |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **R0_fixed_script** | 20 | 40.0% | 80.0% | 0.0% | 100.0% | 1.00 | 0.000000 | `TBD` |
+| **R1_single_llm_bare** | 20 | 25.0% | 100.0% | 0.0% | 100.0% | 0.00 | 0.010000 | `TBD` |
+| **R2_single_agent_mcp** | 20 | 60.0% | 26.7% | 100.0% | 100.0% | 1.00 | 0.000000 | `TBD` |
+| **R5_shuzheng_audit** | 20 | **100.0%** | **0.0%** | **100.0%** | **100.0%** | 2.45 | 0.070360 | `TBD` |
 
 ---
 
-## 三、快速安装与 4 个独立个人 Skill 运行指令
+## 三、四人组分工与 4 个独立个人 Skill 映射表
 
+> 全部 4 个 Skill 均配备跨平台标准 `SKILL.md`（兼容 Windows / macOS / Linux），脱离主工作流均可独立运行并挂载至 **WorkBuddy** 与 **OpenClaw**。
+
+| 成员 | 当前角色与职责 | 负责个人 Skill | 独立复用用途 | CLI 入口 |
+| :--- | :--- | :--- | :--- | :--- |
+| **钟国铭** | 项目负责人 / 核心主开发 & 系统总集成 | **Skill 1**（`shuzheng-data-profiler`） | 只读 CSV/XLSX 体检、`col_01..` 表头物理隔离、缺失/极值扫描（完全离线） | `python -m skills.skill_1_data_profiler.cli inspect` |
+| **刘大恺** | 辅助开发 / MCP 与 OpenClaw 共建 | **Skill 2**（`shuzheng-stat-mcp`） | 5 个白名单确定性统计工具 + 标准 `stdio` MCP Server（完全离线） | `python -m skills.skill_2_stat_mcp.cli verify` |
+| **`[成员C（待加入）]`** | Skill 3 主理人 / 提示词与案例扩充 | **Skill 3**（`shuzheng-claim-planner`） | 单表 + 一句中文结论输出命题冻结、反方质疑清单与核验计划（离线 Mock 可跑） | `python -m skills.skill_3_claim_planner.cli challenge` |
+| **`[成员D（待加入）]`** | Skill 4 主理人 / 专职测试、消融评测与安全 QA | **Skill 4**（`shuzheng-evidence-auditor`） | 独立接收轻量 JSON/CSV 证据清单或状态包，输出确定性裁决与 MD/Word 报告（完全离线） | `python -m skills.skill_4_evidence_auditor.cli report` |
+
+---
+
+## 四、快速安装、Office 办公流示例与 WorkBuddy / OpenClaw 挂载
+
+### 1. 安装与基础自检
 ```bash
 python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[ui]"
+source .venv/bin/activate   # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[ui,oa]"   # 包含 openpyxl 与 python-docx（无安装时内置纯标准库 OOXML 回退）
 pytest -v
 python scripts/check_secrets.py
 ```
 
-### 4 位成员独立可复用 Skill（脱离主工作流均可单独运行）
-
-1. **成员 1 — Skill 1 数据质量与语义体检（`/inspect`）**
-   ```bash
-   python -m skills.skill_1_data_profiler.cli inspect --data data/fixtures/case_03_promo_confounding.csv
-   ```
-2. **成员 2 — Skill 2 白名单受控统计 MCP（`/verify` 与 `stdio` Server）**
-   ```bash
-   python -m skills.skill_2_stat_mcp.cli verify \
-     --data data/fixtures/case_03_promo_confounding.csv \
-     --tool group_compare --target-col col_04 --group-col col_02 --stratify-col col_03
-   # 启动标准 stdio MCP Server（Python 3.11+）：
-   python -m skills.skill_2_stat_mcp.server
-   ```
-3. **成员 3 — Skill 3 命题冻结与双轮增量验证规划（`/challenge`）**
-   ```bash
-   python -m skills.skill_3_claim_planner.cli challenge \
-     --data data/fixtures/case_03_promo_confounding.csv \
-     --claim "发放消费券使商户订单增加了 48 单。"
-   ```
-4. **成员 4 — Skill 4 确定性规则裁决与证据链报告（`/report`）**
-   ```bash
-   python -m skills.skill_4_evidence_auditor.cli report --input path/to/state_bundle.json
-   ```
-
-### 端到端 `/audit` 主工作流、4 组消融评测与观测看板
-
+### 2. Office 办公流示例（`.xlsx` 安全只读 + `--export-docx` Word 报告导出）
 ```bash
-# 1. 端到端审计（输出 report.md / verdict.json / trace.json 至 workspace/outputs/<run_id>/）
-python -m workflows.cli audit \
-  --data data/fixtures/case_03_promo_confounding.csv \
-  --claim "发放消费券使商户订单增加了 48 单。" --trace --budget 1.0
+# 读取含多渠道混淆、空值与脏表头的 Excel 运营月报并导出正式 Word 报告（report.docx）
+python -m skills.skill_1_data_profiler.cli inspect --data data/fixtures/case_09_ecommerce_ops_report.xlsx --sheet Monthly_Ops
+python -m workflows.cli audit --data data/fixtures/case_09_ecommerce_ops_report.xlsx --sheet Monthly_Ops --claim "发放门店优惠券使月均订单增加了 60 单。" --export-docx
 
-# 2. 生成 20 份完整基准集并运行 R0/R1/R2/R5 四组消融评测
+# Skill 4 独立通用模式（轻量证据 JSON 清单）+ 导出 Word 报告
+python -m skills.skill_4_evidence_auditor.cli report --input skills/skill_4_evidence_auditor/examples/standalone_evidence.json --export-docx
+```
+
+### 3. WorkBuddy / OpenClaw 快速挂载指引
+```bash
+# 1. 干跑预览同步 4 个个人 Skill（跨平台兼容 Windows / macOS / Linux）
+python openclaw/install_skills.py --target ./tmp_openclaw_skills --dry-run
+
+# 2. 实际同步至 OpenClaw 或 WorkBuddy 本地 Skills 目录
+python openclaw/install_skills.py --target ~/.openclaw/skills --force
+```
+- 标准 `stdio` MCP 配置模板：[`openclaw/mcp_config.example.json`](./openclaw/mcp_config.example.json)
+- 个人工作台长期记忆模板：[`openclaw/workspace_memory_template.md`](./openclaw/workspace_memory_template.md)
+- 端到端自然语言交互剧本与双端互补说明：[`docs/openclaw_workbench_integration.md`](./docs/openclaw_workbench_integration.md)
+
+### 4. 消融评测与 Streamlit 观测看板
+```bash
 python data/generate_benchmark.py --scale full
 python -m evals.run_ablation --scale full
-
-# 3. 启动极简 Streamlit 过程观测台
 streamlit run app/dashboard.py
 ```
 
 ---
 
-## 四、《5 分钟随机抽签答辩速查提纲》
+## 五、核心文档导航
 
-1. **开场 45 秒（痛点与定位）**：商业报告里常见三类“看起来很对的错结论”——分母口径错、大促混淆（辛普森悖论）、头部极端值拉高均值。普通多 Agent 辩论只是“嘴上达成共识”，数证 Audit 用**三权分立**把辩论变成可追溯统计取证。
-2. **核心演示 90 秒（Case 03 辛普森悖论反转）**：展示 `case_03_promo_confounding.csv`——发券组均单 `154` vs 未发券组 `106`，原始差 `+48`；R2（单 Agent）容易停在表面均值差，而数证 Audit 的反方触发 `group_compare(..., stratify_col_id=col_03)` 分层复算，大促组与非大促组内差值均严格归 `0`，规则引擎直接裁决 `CONTRADICTED`。
-3. **工程深度 60 秒（安全防线 + 6 条不变量）**：展示 `col_01..` 列名物理隔离（拦截 Case 06 恶意提示词表头与公式注入）、路径穿越拦截、预算熔断、`Qwen` 诚实降级标记 `model_diversity_lost=True`，以及 T01–T12 验收全绿。
-4. **实验结果 60 秒（R0/R1/R2/R5 20 份消融）**：展示 `evals/run_ablation.py` 输出表——相比 R0（固定脚本）、R1（单模型裸答）与 R2（单 Agent + MCP），R5 在保持 100% 不变量合规与可控成本下，显著压低“误判 `verified` 率”并实现缺口案例 100% 主动止损。
-5. **收尾 45 秒（团队分工与个人 Skill 复用）**：4 个模块各自对应 4 位成员的独立 CLI 工具（`/inspect`、`/verify`、`/challenge`、`/report`），既可独立复用评测，又通过冻结契约 `core/schema.py` 拼装为完整系统。
+- **项目选题与任务说明书（第 5 讲）**：[`docs/project_proposal.md`](./docs/project_proposal.md)
+- **V2 架构蓝图、12 项门控清单与 T01–T12 测试矩阵**：[`docs/BLUEPRINT_v2.md`](./docs/BLUEPRINT_v2.md)
+- **4 个 Skill 双平台跨平台加载与验收指南（第 7 讲）**：[`docs/skill_cross_platform_guide.md`](./docs/skill_cross_platform_guide.md)
+- **OpenClaw 个人工作台集成方案（第 8 讲）**：[`docs/openclaw_workbench_integration.md`](./docs/openclaw_workbench_integration.md)
+- **随机抽签答辩大白话速查、高频 FAQ 与第 9 讲 Harness 对齐表**：[`docs/defense_qa_cheatsheet.md`](./docs/defense_qa_cheatsheet.md)
+- **四人协作 Git 分支与 PR 任务卡**：[`docs/team_collaboration_plan.md`](./docs/team_collaboration_plan.md)
+- **离线全量消融实测报告与 `--live` 运行前清单**：[`docs/ablation_results_offline.md`](./docs/ablation_results_offline.md)
+- **真实脱敏数字经济业务案例来源与合规说明**：[`data/fixtures/SOURCES.md`](./data/fixtures/SOURCES.md)

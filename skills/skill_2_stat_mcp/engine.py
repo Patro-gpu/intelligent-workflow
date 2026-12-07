@@ -152,8 +152,14 @@ class StatAuditEngine:
         self._ledgers: Dict[str, Dict[str, EvidenceRecord]] = {}
         self._request_cache: Dict[Tuple[str, str], str] = {}
 
-    def register_dataset(self, file_path: str | Path, dataset_id: Optional[str] = None) -> Dict[str, Any]:
-        profile = self.registry.register_csv(file_path, dataset_id=dataset_id)
+    def register_dataset(
+        self,
+        file_path: str | Path,
+        dataset_id: Optional[str] = None,
+        *,
+        sheet_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        profile = self.registry.register_table(file_path, dataset_id=dataset_id, sheet_name=sheet_name)
         return profile.model_dump(mode="json")
 
     def _validate_col(self, dataset_id: str, col_id: str) -> None:

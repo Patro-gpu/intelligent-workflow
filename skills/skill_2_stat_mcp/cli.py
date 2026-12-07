@@ -26,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     v = subparsers.add_parser("verify", help="Run a whitelisted deterministic statistical tool.")
-    v.add_argument("--data", required=True, help="CSV path inside allowed read roots")
+    v.add_argument("--data", required=True, help="CSV/XLSX path inside allowed read roots")
+    v.add_argument("--sheet", default=None, help="Optional worksheet name for .xlsx input")
     v.add_argument(
         "--tool",
         required=True,
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "verify":
         engine = StatAuditEngine()
-        profile = engine.register_dataset(args.data)
+        profile = engine.register_dataset(args.data, sheet_name=args.sheet)
         ds_id = profile["dataset_id"]
 
         if args.tool == "inspect_data":

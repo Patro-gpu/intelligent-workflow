@@ -24,13 +24,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Skill 1: Safe read-only CSV data profiler (/inspect).")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    inspect_p = subparsers.add_parser("inspect", help="Inspect a CSV inside sandbox allowed roots.")
-    inspect_p.add_argument("--data", required=True, help="Path to CSV file inside allowed read roots")
+    inspect_p = subparsers.add_parser("inspect", help="Inspect a CSV or XLSX file inside sandbox allowed roots.")
+    inspect_p.add_argument("--data", required=True, help="Path to CSV/XLSX file inside allowed read roots")
+    inspect_p.add_argument("--sheet", default=None, help="Optional worksheet name for .xlsx input (default: first sheet)")
     inspect_p.add_argument("--dataset-id", default=None, help="Optional explicit dataset_id")
 
     args = parser.parse_args(argv)
     if args.command == "inspect":
-        result = inspect_csv(args.data, dataset_id=args.dataset_id)
+        result = inspect_csv(args.data, dataset_id=args.dataset_id, sheet_name=args.sheet)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     return 1

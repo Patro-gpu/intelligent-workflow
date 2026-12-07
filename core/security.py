@@ -127,11 +127,23 @@ class DatasetRegistry:
         self,
         file_path: str | Path,
         dataset_id: Optional[str] = None,
+        *,
+        sheet_name: Optional[str] = None,
     ) -> DatasetProfile:
-        """安全校验、只读加载 CSV 并注册内部安全列 ID（`col_01`...）。"""
+        """安全校验、只读加载 CSV 或 XLSX 并注册内部安全列 ID（`col_01`...）。"""
+        return self.register_table(file_path, dataset_id=dataset_id, sheet_name=sheet_name)
+
+    def register_table(
+        self,
+        file_path: str | Path,
+        dataset_id: Optional[str] = None,
+        *,
+        sheet_name: Optional[str] = None,
+    ) -> DatasetProfile:
+        """统一只读表格注册入口：支持 `.csv` 与 `.xlsx`，强制路径防穿越与 `col_01..` 列名隔离。"""
         safe_path = resolve_safe_path(file_path, self.allowed_roots)
         if not safe_path.exists() or not safe_path.is_file():
-            raise SecurityError(f"CSV file does not exist or is not a regular file: {safe_path}")
+            raise SecurityError(f"Data file does not exist or is not a regular file: {safe_path}")
 
         file_size = safe_path.stat().st_size
         if file_size > self.max_file_size_bytes:
@@ -139,10 +151,20 @@ class DatasetRegistry:
                 f"File size {file_size} bytes exceeds limit of {self.max_file_size_bytes} bytes"
             )
 
-        raw_bytes = safe_path.read_bytes()
-        dataset_hash = hashlib.sha256(raw_bytes).hexdigest()
+        suffix = safe_path.suffix.lower()
+        if suffix not in (".csv", ".xlsx"):
+            raise SecurityError(f"Unsupported table format '{suffix}'. Allowed: .csv, .xlsx")
 
-        df = pd.read_csv(safe_path)
+        raw_bytes = safe_path.read_bytes()
+        hash_input = raw_bytes if not sheet_name else raw_bytes + f"::{sheet_name}".encode("utf-8")
+        dataset_hash = hashlib.sha256(hash_input).hexdigest()
+
+        if suffix == ".xlsx":
+            from core.office_io import read_xlsx_to_dataframe
+
+            df = read_xlsx_to_dataframe(safe_path, sheet_name=sheet_name)
+        else:
+            df = pd.read_csv(safe_path)
         row_count, col_count = df.shape
         if row_count > self.max_rows:
             raise SecurityError(f"Row count {row_count} exceeds limit of {self.max_rows}")

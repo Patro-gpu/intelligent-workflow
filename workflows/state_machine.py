@@ -251,9 +251,11 @@ class AuditWorkflowRunner:
         raw_claim: str,
         claim_spec: Optional[ClaimSpec] = None,
         context_notes: str = "",
+        sheet_name: Optional[str] = None,
         run_id: Optional[str] = None,
         budget_cny: Optional[float] = None,
         persist_outputs: bool = True,
+        export_docx: bool = False,
         initial_conflict_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """运行完整 6 阶段有界状态机，返回 `state`, `verdict`, `report_markdown`, `trace`, `output_dir`。"""
@@ -287,7 +289,7 @@ class AuditWorkflowRunner:
             report = render_markdown_report(empty_claim, verdict, state)
             return {"state": state, "verdict": verdict, "report_markdown": report, "trace": trace, "output_dir": None}
 
-        prof_dict = self.stat_engine.register_dataset(data_path)
+        prof_dict = self.stat_engine.register_dataset(data_path, sheet_name=sheet_name)
         profile = DatasetProfile.model_validate(prof_dict)
         frozen_claim = claim_spec or freeze_claim(
             raw_claim,
@@ -337,7 +339,7 @@ class AuditWorkflowRunner:
             state.remaining_budget = self.router.remaining_budget_cny
             state.stop_reason = "BUDGET_EXCEEDED"
             trace.append({"stage": "BLIND_REVIEW", "event": "budget_exceeded"})
-            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs)
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
         # ------------------------------------------------------------------
         # Stage 3 -> 4 -> (5) Bounded Loop
@@ -509,7 +511,7 @@ class AuditWorkflowRunner:
 
             break
 
-        return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs)
+        return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
     def _finalize(
         self,
@@ -518,6 +520,7 @@ class AuditWorkflowRunner:
         trace: List[Dict[str, Any]],
         *,
         persist_outputs: bool,
+        export_docx: bool = False,
     ) -> Dict[str, Any]:
         """Stage 6: FINALIZE — 纯确定性 `classify(state)` 与审计报告落盘。"""
         state.status = classify(state)
@@ -535,6 +538,7 @@ class AuditWorkflowRunner:
         )
 
         out_dir: Optional[Path] = None
+        docx_path: Optional[Path] = None
         if persist_outputs:
             safe_run = "".join(ch for ch in state.run_id if ch.isalnum() or ch in ("-", "_")) or "run_default"
             out_dir = self.output_root / safe_run
@@ -548,10 +552,17 @@ class AuditWorkflowRunner:
             verdict_file.write_text(verdict.model_dump_json(indent=2), encoding="utf-8")
             trace_file.write_text(json.dumps(trace, indent=2, ensure_ascii=False), encoding="utf-8")
 
+            if export_docx:
+                from core.office_io import export_audit_docx
+
+                docx_file = resolve_safe_path(out_dir / "report.docx", [self.output_root])
+                docx_path = export_audit_docx(claim_spec, verdict, state, docx_file)
+
         return {
             "state": state,
             "verdict": verdict,
             "report_markdown": report_md,
             "trace": trace,
             "output_dir": str(out_dir) if out_dir else None,
+            "docx_path": str(docx_path) if docx_path else None,
         }
