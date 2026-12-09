@@ -19,7 +19,9 @@ from openclaw.install_skills import (
     parse_skill_frontmatter,
     sync_skills,
 )
+from skills.skill_1_data_profiler.cli import main as skill_1_cli_main
 from skills.skill_1_data_profiler.skill import inspect_dataset
+from skills.skill_2_stat_mcp.cli import main as skill_2_cli_main
 from skills.skill_3_claim_planner.cli import main as skill_3_cli_main
 from skills.skill_4_evidence_auditor.cli import main as skill_4_cli_main
 from skills.skill_4_evidence_auditor.skill import (
@@ -67,6 +69,9 @@ def test_openclaw_install_skills_dry_run_and_sync(tmp_path: Path) -> None:
         assert synced_md.is_file()
         fm, _ = parse_skill_frontmatter(synced_md)
         assert fm["name"] == name
+        source_examples = REPO_ROOT / ".agents/skills" / name / "examples"
+        for example in source_examples.glob("*.json"):
+            assert (target / name / "examples" / example.name).read_bytes() == example.read_bytes()
 
     skip_actions = sync_skills(target, dry_run=False, force=False)
     assert all(a["action"] == "skip_exists" for a in skip_actions)
@@ -218,3 +223,22 @@ def test_skill_3_cli_outputs_challenger_objections_on_xlsx(capsys: pytest.Captur
     assert payload["claim_spec"]["claim_type"] == "causal"
     assert len(payload["challenger_objections"]) >= 1
     assert payload["planned_task_count"] >= 2
+
+@pytest.mark.parametrize(("name", "cli"), [
+    ("shuzheng-data-profiler", skill_1_cli_main),
+    ("shuzheng-stat-mcp", skill_2_cli_main),
+    ("shuzheng-claim-planner", skill_3_cli_main),
+])
+def test_packaged_example_matches_cli_excerpt(name, cli, capsys, monkeypatch):
+    monkeypatch.chdir(REPO_ROOT)
+    examples = REPO_ROOT / ".agents" / "skills" / name / "examples"
+    arguments = json.loads((examples / "input.json").read_text(encoding="utf-8"))
+    expected = json.loads((examples / "output.json").read_text(encoding="utf-8"))
+
+    assert cli(arguments) == 0
+    actual = json.loads(capsys.readouterr().out)
+    for key, value in expected.items():
+        if isinstance(value, dict):
+            assert {field: actual[key][field] for field in value} == value
+        else:
+            assert actual[key] == value

@@ -107,8 +107,8 @@ def _run_workflow(
     state, verdict = result["state"], result["verdict"]
     if not router.mock_mode and "BUDGET" in state.stop_reason:
         raise BudgetExceededError("Live ablation stopped at the shared experiment budget")
-    if not router.mock_mode and state.stop_reason == "JUDGE_UNAVAILABLE":
-        raise ModelCallError("Live ablation stopped because the configured final reviewer was unavailable")
+    if not router.mock_mode and state.stop_reason in {"MODEL_UNAVAILABLE", "JUDGE_UNAVAILABLE", "MCP_UNAVAILABLE"}:
+        raise ModelCallError(f"Live ablation stopped because a dependency failed ({state.stop_reason})")
     return {
         "predicted": verdict.status.value,
         "tool_calls": runner.max_tool_calls - state.remaining_tool_calls,

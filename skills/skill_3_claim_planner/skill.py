@@ -532,7 +532,8 @@ def deduplicate_and_plan_tasks(
                 rule_id=issue.rule_id,
                 target_key=target_key,
             )
-            if issue_key not in deduped_issues:
+            # Reviewer ordering must not discard an explicitly unresolvable gap.
+            if issue_key not in deduped_issues or issue.status == IssueStatus.UNRESOLVABLE:
                 deduped_issues[issue_key] = issue
 
             req = issue.requested_test

@@ -1,0 +1,7 @@
+[
+  "challenge",
+  "--data",
+  "data/fixtures/case_02_denominator_error.csv",
+  "--claim",
+  "营业收入增长了 25%。"
+]

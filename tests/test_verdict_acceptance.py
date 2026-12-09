@@ -497,3 +497,111 @@ def test_case03_marginal_direction_survives_zero_within_strata(tmp_path: Path) -
     stratified = next(ev.result for ev in state.evidence.values() if ev.result.get("strata"))
     assert stratified["diff"] == 48 and all(row["diff"] == 0 for row in stratified["strata"])
     assert state.status == VerdictStatus.VERIFIED
+
+
+@pytest.mark.parametrize(("field", "blocking_value"), [
+    ("judge_closed", True), ("judge_calls", 1), ("required_checks_complete", False),
+    ("critical_gap", True), ("unresolved_conflict", False), ("decisive_refutation", True),
+    ("conflict_type", "missing_field"), ("conflict_is_material", False),
+    ("cheap_resolution_exhausted", False), ("verification_path_exists", False),
+    ("pending_tests", [VerificationTask(task_id="pending", dataset_hash="h", tool_id="inspect_data")]),
+    ("remaining_budget", 0.09), ("status", VerdictStatus.INSUFFICIENT),
+])
+def test_each_final_judge_gate_is_required(field, blocking_value):
+    from workflows.state_machine import should_escalate
+
+    ready = WorkflowState(
+        run_id="audit", claim_id="claim", dataset_hash="h",
+        required_checks_complete=True, unresolved_conflict=True, conflict_type="evidence_mapping",
+        conflict_is_material=True, cheap_resolution_exhausted=True, verification_path_exists=True,
+        remaining_budget=0.10, reserved_judge_cost=0.10,
+    )
+    assert not should_escalate(ready)
+    assert should_escalate(ready, final_judge_enabled=True)
+    assert not should_escalate(ready.model_copy(update={field: blocking_value}), final_judge_enabled=True)
+
+
+@pytest.mark.parametrize(("stage", "reason"), [
+    ("INIT", "MODEL_UNAVAILABLE"), ("BLIND_REVIEW", "MODEL_UNAVAILABLE"),
+    ("MCP_STDIO", "MCP_UNAVAILABLE"), ("CROSS_REVIEW", "MODEL_UNAVAILABLE"),
+])
+def test_dependency_failure_reaches_classify(stage, reason, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from core.llm_router import ModelCallError
+    from workflows import state_machine as workflow
+
+    def unavailable(*args, **kwargs):
+        raise ModelCallError("private provider diagnostics")
+
+    async def disconnected(_client):
+        raise workflow.MCPToolError("connection closed")
+
+    classified = Mock(wraps=workflow.classify)
+    monkeypatch.setattr(workflow, "classify", classified)
+    runner = AuditWorkflowRunner(output_root=tmp_path, final_judge_enabled=True)
+    if stage == "INIT":
+        monkeypatch.setattr(workflow, "freeze_claim", unavailable)
+    elif stage == "BLIND_REVIEW":
+        monkeypatch.setattr(workflow, "run_blind_review", unavailable)
+    elif stage == "MCP_STDIO":
+        monkeypatch.setattr(workflow.StatMCPClient, "__aenter__", disconnected)
+    elif stage == "CROSS_REVIEW":
+        monkeypatch.setattr(runner, "_cross_review_fn", unavailable)
+
+    result = runner.run(
+        raw_claim="发券组订单高于未发券组", data_path=FIXTURES_DIR / "case_01_valid_claim.csv",
+        initial_conflict_override={"unresolved_conflict": True} if stage == "CROSS_REVIEW" else None,
+    )
+    state = result["state"]
+    classified.assert_called_once_with(state)
+    assert result["verdict"].status == state.status == VerdictStatus.INSUFFICIENT
+    assert state.stop_reason == reason and state.judge_calls == 0
+    assert result["trace"][-1]["stage"] == "FINALIZE"
+    assert "private provider diagnostics" not in str(result["trace"])
+    assert bool(state.evidence) == (stage == "CROSS_REVIEW")
+    _assert_6_invariants(state)
+
+
+@pytest.mark.parametrize(("raw_claim", "contents", "reason"), [
+    (" ", "orders\n1\n", "INIT_INVALID_INPUT"),
+    ("平均订单增加", "", "EMPTY_DATASET"),
+    ("平均订单增加", "orders\n", "EMPTY_DATASET"),
+])
+def test_empty_input_closes_before_models_and_mcp(raw_claim, contents, reason, tmp_path):
+    from core.security import DatasetRegistry
+
+    table = tmp_path / "data.csv"
+    table.write_text(contents, encoding="utf-8")
+    engine = StatAuditEngine(registry=DatasetRegistry([tmp_path]), output_root=tmp_path)
+    runner = AuditWorkflowRunner(output_root=tmp_path, stat_engine=engine, final_judge_enabled=True)
+    result = runner.run(data_path=table, raw_claim=raw_claim, export_docx=True)
+    state = result["state"]
+    assert result["verdict"].status == state.status == VerdictStatus.INSUFFICIENT
+    assert state.stop_reason == reason and state.judge_calls == runner.router.call_count == 0
+    assert not state.evidence and not any(item["stage"] == "MCP_STDIO" for item in result["trace"])
+    assert Path(result["docx_path"]).is_file()
+    _assert_6_invariants(state)
+
+
+def test_duplicate_issues_preserve_required_gap(tmp_path):
+    from core.schema import IssueStatus
+
+    def reviews(claim, profile, _):
+        gap = IssueItem(issue_id="field", issue_type="missing_field", target_claim_id=claim.claim_id)
+        test = IssueItem(issue_id="metric", issue_type="metric", target_claim_id=claim.claim_id,
+                         requested_test=ToolRequest(tool_id="group_compare", parameters={
+                             "dataset_id": profile.dataset_id, "target_col_id": "col_04", "group_col_id": "col_02",
+                         }))
+        return (
+            BlindReviewOutput(claim_id=claim.claim_id, position="support", issues=[test, gap]),
+            BlindReviewOutput(claim_id=claim.claim_id, position="uncertain",
+                              issues=[gap.model_copy(update={"status": IssueStatus.UNRESOLVABLE})]),
+            False,
+        )
+
+    runner = AuditWorkflowRunner(output_root=tmp_path, blind_review_fn=reviews, final_judge_enabled=True)
+    result = runner.run(data_path=FIXTURES_DIR / "case_01_valid_claim.csv", raw_claim="发券组订单高于未发券组")
+    state = result["state"]
+    assert state.core_supported and state.critical_gap and not state.required_checks_complete
+    assert state.status == VerdictStatus.INSUFFICIENT and state.judge_calls == 0
+    _assert_6_invariants(state)
