@@ -8,29 +8,26 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
-from xml.sax.saxutils import escape as xml_escape
+from xml.parsers import expat
+from xml.sax.saxutils import escape as xml_escape, quoteattr
 import zipfile
 
 import pandas as pd
 
 from core.schema import AuditVerdict, ClaimSpec, WorkflowState
+from core.security import SecurityError, sanitize_cell_for_export
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-_COL_REF_RE = re.compile(r"^([A-Z]+)")
+_CELL_REF = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+_MAX_ZIP_MEMBERS = 1_024
 
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-
-
-def _escape_formula(value: Any) -> Any:
-    if isinstance(value, str) and value and value[0] in _FORMULA_PREFIXES:
-        return "'" + value
-    return value
 
 
 def _col_letters_to_index(letters: str) -> int:
@@ -72,12 +69,12 @@ def _coerce_scalar(raw: Any) -> Any:
         return str(raw)
 
 
-def _read_xlsx_stdlib(file_path: Path, sheet_name: Optional[str] = None) -> pd.DataFrame:
+def _read_xlsx_stdlib(workbook: BytesIO, sheet_name: Optional[str] = None) -> pd.DataFrame:
     """纯标准库只读解析 OOXML `.xlsx` 工作表，不执行任何宏或外部链接。"""
-    with zipfile.ZipFile(file_path, "r") as zf:
+    with zipfile.ZipFile(workbook, "r") as zf:
         names = set(zf.namelist())
         if "xl/workbook.xml" not in names:
-            raise ValueError(f"Invalid .xlsx archive (missing xl/workbook.xml): {file_path}")
+            raise ValueError("Invalid XLSX archive (missing workbook)")
 
         # 1. 解析工作表名称与关系 ID
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -88,7 +85,7 @@ def _read_xlsx_stdlib(file_path: Path, sheet_name: Optional[str] = None) -> pd.D
             sheets_meta.append((name, r_id))
 
         if not sheets_meta:
-            raise ValueError(f"No worksheets found in workbook: {file_path}")
+            raise ValueError("No worksheets found in workbook")
 
         if sheet_name is None:
             chosen_name, chosen_rid = sheets_meta[0]
@@ -100,17 +97,16 @@ def _read_xlsx_stdlib(file_path: Path, sheet_name: Optional[str] = None) -> pd.D
             chosen_name, chosen_rid = matches[0]
 
         # 2. 解析关系映射找到具体 sheet XML 路径
-        target_xml = "xl/worksheets/sheet1.xml"
-        if "xl/_rels/workbook.xml.rels" in names:
-            rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-            for rel_el in rels_root.findall(f"{{{_PKG_REL_NS}}}Relationship"):
-                if rel_el.attrib.get("Id") == chosen_rid:
-                    rel_target = rel_el.attrib.get("Target", "").lstrip("/")
-                    target_xml = rel_target if rel_target.startswith("xl/") else f"xl/{rel_target}"
-                    break
-
+        rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        target_xml = None
+        for rel in rels_root.findall(f"{{{_PKG_REL_NS}}}Relationship"):
+            if rel.get("Id") == chosen_rid and rel.get("Type") == f"{_REL_NS}/worksheet":
+                target = rel.get("Target", "")
+                if rel.get("TargetMode") != "External":
+                    target_xml = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+                break
         if target_xml not in names:
-            raise ValueError(f"Worksheet XML '{target_xml}' missing for sheet '{chosen_name}'")
+            raise ValueError("Missing worksheet part for selected sheet")
 
         # 3. 解析共享字符串表（若存在）
         shared_strings: List[str] = []
@@ -130,7 +126,7 @@ def _read_xlsx_stdlib(file_path: Path, sheet_name: Optional[str] = None) -> pd.D
             seq_idx = 0
             for c_el in row_el.findall(f"{{{_MAIN_NS}}}c"):
                 ref = c_el.attrib.get("r", "")
-                m = _COL_REF_RE.match(ref)
+                m = _CELL_REF.fullmatch(ref)
                 col_idx = _col_letters_to_index(m.group(1)) if m else seq_idx
                 seq_idx = col_idx + 1
                 max_col = max(max_col, col_idx + 1)
@@ -171,16 +167,107 @@ def _read_xlsx_stdlib(file_path: Path, sheet_name: Optional[str] = None) -> pd.D
     return pd.DataFrame(data_rows, columns=headers)
 
 
-def read_xlsx_to_dataframe(file_path: str | Path, sheet_name: Optional[str] = None) -> pd.DataFrame:
-    """只读读取 `.xlsx` 文件为 DataFrame（默认读取首个工作表）。"""
-    path = Path(file_path)
-    try:
-        import openpyxl  # noqa: F401
+def _check_xml_part(xml: bytes, max_rows: int, max_cols: int) -> None:
+    """Stream-check declared and physical coordinates before a tabular reader can pad cells."""
+    parser = expat.ParserCreate(namespace_separator="}")
+    row = col = 0
+    sheet_ns = _MAIN_NS + "}"
 
-        target_sheet: Any = 0 if sheet_name is None else sheet_name
-        return pd.read_excel(path, sheet_name=target_sheet, engine="openpyxl")
+    def cell_position(ref: str) -> Tuple[int, int]:
+        match = _CELL_REF.fullmatch(ref)
+        if not match:
+            raise SecurityError("Invalid XLSX cell reference")
+        row_num = int(match[2])
+        col_num = _col_letters_to_index(match[1]) + 1
+        if row_num > max_rows + 1 or col_num > max_cols:
+            raise SecurityError("XLSX worksheet exceeds row or column limit")
+        return row_num, col_num
+
+    def start(name: str, attrs: Dict[str, str]) -> None:
+        nonlocal row, col
+        if name == sheet_ns + "dimension":
+            for ref in attrs.get("ref", "").split(":"):
+                cell_position(ref)
+        elif name == sheet_ns + "row":
+            ref = attrs.get("r")
+            if ref is not None and not re.fullmatch(r"[1-9][0-9]{0,6}", ref):
+                raise SecurityError("Invalid XLSX row reference")
+            next_row = int(ref) if ref is not None else row + 1
+            if not row < next_row <= max_rows + 1:
+                raise SecurityError("XLSX worksheet exceeds row limit or has unordered rows")
+            row, col = next_row, 0
+        elif name == sheet_ns + "c":
+            next_row, next_col = cell_position(attrs["r"]) if "r" in attrs else (row, col + 1)
+            if next_row != row or not col < next_col <= max_cols:
+                raise SecurityError("XLSX worksheet exceeds column limit or has unordered cells")
+            col = next_col
+        elif name == sheet_ns + "f":
+            # Cached formula results have no verified provenance.
+            raise SecurityError("XLSX formula cells cannot be used as audit observations")
+
+    def reject_doctype(*_args: Any) -> None:
+        raise SecurityError("DTD declarations are not supported in XLSX")
+
+    parser.StartDoctypeDeclHandler = reject_doctype
+    parser.StartElementHandler = start
+    parser.Parse(xml, True)
+
+
+def _checked_workbook(raw: bytes, byte_limit: int, max_rows: int, max_cols: int) -> BytesIO:
+    """Hand both backends only checked, bounded XML. Never extract a member to disk."""
+    checked = BytesIO()
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as source, zipfile.ZipFile(checked, "w") as dest:
+            members = source.infolist()
+            if len(members) > _MAX_ZIP_MEMBERS or len({m.filename for m in members}) != len(members):
+                raise SecurityError("Too many or duplicate XLSX archive entries")
+            if sum(m.file_size for m in members) > byte_limit:
+                raise SecurityError("Expanded XLSX archive exceeds byte limit")
+            for member in members:
+                # The tabular readers only need XML parts. Images and embeddings are inert.
+                if not member.filename.lower().endswith((".xml", ".rels")):
+                    continue
+                if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or member.flag_bits & 1:
+                    raise SecurityError("Unsupported XLSX archive encoding")
+                with source.open(member) as stream:
+                    chunks = iter(lambda: stream.read(64 * 1024), b"")
+                    xml = b"".join(chunks)
+                if len(xml) != member.file_size:
+                    raise SecurityError("Incomplete XLSX archive entry")
+                _check_xml_part(xml, max_rows, max_cols)
+                dest.writestr(member.filename, xml, compress_type=zipfile.ZIP_STORED)
+    except (zipfile.BadZipFile, expat.ExpatError, EOFError) as exc:
+        raise SecurityError("Invalid XLSX archive or XML") from exc
+    checked.seek(0)
+    return checked
+
+
+def read_xlsx_to_dataframe(
+    file_path: str | Path | bytes,
+    sheet_name: Optional[str] = None,
+    *,
+    max_file_bytes: int = 10 * 1024 * 1024,
+    max_rows: int = 100_000,
+    max_cols: int = 100,
+) -> pd.DataFrame:
+    """Read one bounded workbook snapshot, using the same guards for both XLSX backends."""
+    if isinstance(file_path, bytes):
+        raw = file_path
+    else:
+        with Path(file_path).open("rb") as stream:
+            raw = stream.read(max_file_bytes + 1)
+    if len(raw) > max_file_bytes:
+        raise SecurityError("XLSX file exceeds byte limit")
+    workbook = _checked_workbook(raw, max_file_bytes, max_rows, max_cols)
+    try:
+        target_sheet = 0 if sheet_name is None else sheet_name
+        frame = pd.read_excel(workbook, sheet_name=target_sheet, engine="openpyxl")
     except ImportError:
-        return _read_xlsx_stdlib(path, sheet_name=sheet_name)
+        workbook.seek(0)
+        frame = _read_xlsx_stdlib(workbook, sheet_name=sheet_name)
+    if frame.shape[0] > max_rows or frame.shape[1] > max_cols:
+        raise SecurityError("XLSX worksheet exceeds row or column limit")
+    return frame
 
 
 def write_dataframe_to_xlsx(
@@ -195,7 +282,7 @@ def write_dataframe_to_xlsx(
     out.parent.mkdir(parents=True, exist_ok=True)
     safe_sheet = re.sub(r"[\[\]:*?/\\]", "_", sheet_name)[:31] or "Sheet1"
 
-    headers = [str(_escape_formula(col) if sanitize_formulas else col) for col in df.columns]
+    headers = [str(sanitize_cell_for_export(col) if sanitize_formulas else col) for col in df.columns]
     rows: List[List[Any]] = []
     for row_vals in df.itertuples(index=False, name=None):
         processed: List[Any] = []
@@ -203,7 +290,7 @@ def write_dataframe_to_xlsx(
             if pd.isna(v):
                 processed.append(None)
             elif sanitize_formulas:
-                processed.append(_escape_formula(v))
+                processed.append(sanitize_cell_for_export(v))
             else:
                 processed.append(v)
         rows.append(processed)
@@ -249,7 +336,7 @@ def write_dataframe_to_xlsx(
     workbook_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         f'<workbook xmlns="{_MAIN_NS}" xmlns:r="{_REL_NS}">'
-        f'<sheets><sheet name="{xml_escape(safe_sheet)}" sheetId="1" r:id="rId1"/></sheets>'
+        f'<sheets><sheet name={quoteattr(safe_sheet)} sheetId="1" r:id="rId1"/></sheets>'
         "</workbook>"
     )
     wb_rels_xml = (

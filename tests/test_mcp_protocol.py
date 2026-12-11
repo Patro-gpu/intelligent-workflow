@@ -8,6 +8,7 @@ import pytest
 
 from core.mcp_client import MCPToolError, STAT_TOOLS, StatMCPClient
 from core.schema import EvidenceRecord
+from core.security import DatasetRegistry
 
 FIXTURES = Path(__file__).resolve().parents[1] / "data/fixtures"
 
@@ -91,4 +92,54 @@ def test_stdio_case07_finite_statistics_and_method_rejection(tmp_path):
             with pytest.raises(MCPToolError):
                 await client.call_tool("sensitivity_check", {**args, "method": "unsupported"})
             assert len(await client.call_tool("get_evidence", {})) == 2
+    asyncio.run(run())
+
+
+def test_stdio_named_sheet_is_bound_to_hash_and_run(tmp_path):
+    from openpyxl import Workbook
+
+    data = tmp_path / "quarter.xlsx"
+    workbook = Workbook()
+    first = workbook.active
+    first.title = "Summary"
+    second = workbook.create_sheet("-Detail")
+    for sheet, number in ((first, 10), (second, 20)):
+        sheet.append(["amount"])
+        sheet.append([number])
+    workbook.save(data)
+    registry = DatasetRegistry([tmp_path])
+    first_hash = registry.register_table(data, sheet_name=first.title).dataset_hash
+    second_hash = registry.register_table(data, sheet_name=second.title).dataset_hash
+    assert first_hash != second_hash
+    startup = dict(data_path=data, dataset_id="quarter", sheet_name=second.title,
+                   allowed_roots=[tmp_path], output_root=tmp_path)
+
+    async def run():
+        with pytest.raises(MCPToolError, match="initialization failed"):
+            async with StatMCPClient(**startup, dataset_hash=first_hash, run_id="mismatched"):
+                pytest.fail("A mismatched worksheet must fail during startup")
+        assert not (tmp_path / "mismatched/evidence_ledger.jsonl").exists()
+
+        async with StatMCPClient(**startup, dataset_hash=second_hash, run_id="selected") as client:
+            assert {item["name"] for item in await client.list_tools()} == STAT_TOOLS
+            args = {"dataset_id": "quarter", "target_col_id": "col_01", "metric": "sum"}
+            record = await client.call_tool("aggregate", args)
+            assert record["result"]["value"] == 20
+            assert record["dataset_hash"] == second_hash
+            for extra in ({"sheet": first.title}, {"dataset_hash": first_hash}, {"run_id": "mismatched"}):
+                with pytest.raises(MCPToolError):
+                    await client.call_tool("aggregate", {**args, **extra})
+            with pytest.raises(MCPToolError):
+                await client.call_tool("unregistered_tool", {})
+            assert await client.call_tool("get_evidence", {}) == [record]
+
+    asyncio.run(run())
+
+
+def test_stdio_rejects_unbound_registration_options(tmp_path):
+    async def run():
+        with pytest.raises(MCPToolError, match="initialization failed"):
+            async with StatMCPClient(dataset_hash="0" * 64, sheet_name="Summary", output_root=tmp_path):
+                pytest.fail("Discovery-only sessions cannot bind a worksheet or dataset hash")
+
     asyncio.run(run())

@@ -1,0 +1,10 @@
+{
+  "tool_id": "aggregate",
+  "sample_size": 20,
+  "result": {
+    "target_col_id": "col_02",
+    "metric": "sum",
+    "value": 100.0,
+    "row_count": 20
+  }
+}

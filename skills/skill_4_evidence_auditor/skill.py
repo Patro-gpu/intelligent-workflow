@@ -121,7 +121,7 @@ def _matches_group_estimand(claim: ClaimSpec, ev: EvidenceRecord, profile: Datas
     if claim.metric not in metric_keys or claim.scope_id != "global" or claim.time_window:
         return False
     preferred = [c.col_id for c in cols.values() if c.col_id in profile.candidate_group_cols
-                 and c.sanitized_name in {"has_coupon", "treatment", "treated", "group"}]
+                 and c.sanitized_name in {"has_coupon", "coupon_flag", "treatment", "treated", "group"}]
     if (preferred or profile.candidate_group_cols) != [group_id]:
         return False
     if "stratify_col_id" in data:

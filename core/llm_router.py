@@ -12,14 +12,15 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dotenv import load_dotenv
-from openai import OpenAI
-from pydantic import Field
+from pydantic import Field, TypeAdapter, ValidationError
 import yaml
 
+from core.model_adapters import ADAPTERS, ModelConfig, ProviderConfig
 from core.schema import StrictModel
 from core.security import resolve_safe_path, sandbox_root
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_CONFIG = REPO_ROOT / "configs/models.yaml"
 
 
 class BudgetExceededError(RuntimeError):
@@ -45,46 +46,47 @@ class LLMResponse(StrictModel):
     latency_ms: float = Field(default=0.0, ge=0.0)
 
 
-_PROVIDER_ENV_PREFIX: Dict[str, str] = {
-    "deepseek": "DEEPSEEK",
-    "doubao": "DOUBAO",
-    "qwen": "QWEN",
-    "premium": "PREMIUM",
-}
-
-_DEFAULT_BASE_URLS = {
-    "deepseek": "https://api.deepseek.com/v1",
-    "doubao": "https://ark.cn-beijing.volces.com/api/v3",
-    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    "premium": "https://api.openai.com/v1",
-}
-
-
-_DEFAULT_MODELS: Dict[str, str] = {
-    "deepseek": "deepseek-chat",
-    "doubao": "doubao-1-5-pro-32k-250115",
-    "qwen": "qwen-plus",
-    "premium": "gpt-4o",
-}
-
-
 class LLMRouter:
     """统一多模型路由器：支持离线 Mock、超时重试、Qwen 降级、预算硬熔断与脱敏审计日志。"""
 
     def __init__(
         self,
-        config_path: str | Path = REPO_ROOT / "configs/models.yaml",
+        config_path: str | Path = _DEFAULT_CONFIG,
         log_dir: str | Path = REPO_ROOT / "workspace/outputs/logs",
         mock_mode: Optional[bool] = None,
         max_budget_cny: Optional[float] = None,
-        timeout_seconds: float = 30.0,
-        max_retries: int = 1,
+        timeout_seconds: Optional[float] = None,
+        max_retries: Optional[int] = None,
         simulate_primary_failure_roles: Optional[Set[str]] = None,
     ) -> None:
         load_dotenv(REPO_ROOT / ".env", override=False)
 
         self.config_path = Path(config_path)
-        self.config: Dict[str, Any] = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+        try:
+            self.config: Dict[str, Any] = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+        except yaml.YAMLError:
+            raise ValueError("Invalid model gateway YAML") from None
+        if not isinstance(self.config, dict):
+            raise ValueError("Expected a mapping in model gateway YAML")
+        catalog = self.config
+        if "providers" not in catalog and "models" not in catalog:
+            # Existing role-only configurations inherit the shipped model catalog.
+            catalog = yaml.safe_load(_DEFAULT_CONFIG.read_text(encoding="utf-8"))
+        try:
+            self.providers = TypeAdapter(Dict[str, ProviderConfig]).validate_python(catalog["providers"])
+            self.models = TypeAdapter(Dict[str, ModelConfig]).validate_python(catalog["models"])
+        except (KeyError, ValidationError):
+            # ValidationError can contain unredacted configuration values.
+            raise ValueError("Invalid providers/models configuration (check api_key_env and model settings)") from None
+        if any(provider.adapter not in ADAPTERS for provider in self.providers.values()):
+            raise ValueError("Unknown model gateway adapter")
+        if any(model.provider not in self.providers for model in self.models.values()):
+            raise ValueError("Unknown provider in model configuration")
+        key_envs = {provider.api_key_env for provider in self.providers.values()}
+        if any(
+            model.model_env in key_envs or model.model in key_envs for model in self.models.values()
+        ) or any(provider.base_url_env in key_envs for provider in self.providers.values()):
+            raise ValueError("Credential environment variables cannot supply model metadata")
         self.roles_cfg: Dict[str, Any] = self.config.get("roles", {})
         self.pricing_cfg: Dict[str, Dict[str, float]] = self.config.get("pricing_cny_per_1k_tokens", {})
         workflow_cfg = self.config.get("workflow", {})
@@ -109,7 +111,9 @@ class LLMRouter:
         if any(not math.isfinite(float(rate)) or float(rate) < 0
                for rates in self.pricing_cfg.values() for rate in rates.values()):
             raise ValueError("Pricing must be finite and non-negative")
-        if max_retries < 0:
+        if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
+            raise ValueError("timeout_seconds must be finite and positive")
+        if max_retries is not None and max_retries < 0:
             raise ValueError("max_retries must be non-negative")
         self._lock = Lock()
         self._reserved_cny = 0.0
@@ -121,6 +125,7 @@ class LLMRouter:
         self.spent_cny: float = 0.0
         self.call_count: int = 0
         self.role_providers_used: Dict[str, str] = {}
+        self._role_models_used: Dict[str, str] = {}
 
     @property
     def remaining_budget_cny(self) -> float:
@@ -131,7 +136,10 @@ class LLMRouter:
         """若初审与反方实际落到同一 provider（如同时降级为 qwen），返回 True。"""
         primary = self.role_providers_used.get("primary_reviewer")
         challenger = self.role_providers_used.get("challenger")
-        return bool(primary and challenger and primary == challenger)
+        if not primary or not challenger:
+            return False
+        model = self._role_models_used.get("primary_reviewer")
+        return primary == challenger or bool(model and model == self._role_models_used.get("challenger"))
 
     def estimate_cost_cny(
         self,
@@ -156,33 +164,48 @@ class LLMRouter:
         est_prompt_tokens = 64 + sum(
             32 + sum(len(str(v).encode("utf-8")) for v in m.values()) for m in messages
         )
-        return self.estimate_cost_cny(provider, est_prompt_tokens, max_tokens)
+        model = self.models[self._resolve_model_key(provider)]
+        if model.provider_options or (model.response_format and model.response_format != {"type": "json_object"}):
+            # A JSON schema or provider extension can add input tokens as well.
+            est_prompt_tokens += len(json.dumps([model.response_format, model.provider_options]).encode("utf-8"))
+        return self.estimate_cost_cny(model.provider, est_prompt_tokens, max_tokens)
 
-    def _resolve_role_providers(self, role: str, provider_override: Optional[str] = None) -> Tuple[str, Optional[str]]:
-        if provider_override:
-            return provider_override, None
-        role_entry = self.roles_cfg.get(role)
-        if not role_entry or "provider" not in role_entry:
-            raise ValueError(f"Role '{role}' is not configured with an LLM provider in models.yaml")
-        return str(role_entry["provider"]), role_entry.get("fallback")
+    def _resolve_model_key(self, reference: str) -> str:
+        if reference in self.models:
+            return reference
+        # A legacy provider name can select its sole configured model.
+        candidates = [key for key, model in self.models.items() if model.provider == reference]
+        if len(candidates) == 1:
+            return candidates[0]
+        raise ValueError("Unknown or ambiguous model route in models.yaml")
 
-    def _get_provider_credentials(self, provider: str) -> Tuple[str, str, str]:
-        prefix = _PROVIDER_ENV_PREFIX.get(provider)
-        if not prefix:
-            raise ValueError(f"Unsupported provider: '{provider}'")
-        api_key = os.getenv(f"{prefix}_API_KEY", "").strip()
-        base_url = os.getenv(f"{prefix}_BASE_URL", "").strip()
-        model = os.getenv(f"{prefix}_MODEL", _DEFAULT_MODELS[provider]).strip()
-        return api_key, base_url or _DEFAULT_BASE_URLS[provider], model
+    def _role_models(self, role: str, provider_override: Optional[str] = None) -> List[str]:
+        if provider_override is not None:
+            return [self._resolve_model_key(provider_override)]
+        entry = self.roles_cfg.get(role, {})
+        primary = entry.get("model", entry.get("provider"))
+        if not primary:
+            raise ValueError("Role is not configured with an LLM model in models.yaml")
+        routes = [self._resolve_model_key(primary)]
+        fallback = entry.get("fallback_model", entry.get("fallback"))
+        if role != "final_reviewer" and fallback:
+            fallback_key = self._resolve_model_key(fallback)
+            if fallback_key != routes[0]:
+                routes.append(fallback_key)
+        return routes
 
-    def _check_budget_or_raise(self, reserved_cost: float, role: str, provider: str) -> None:
-        if not math.isfinite(self.max_budget_cny) or reserved_cost > self.remaining_budget_cny + 1e-12:
+    def _check_budget_or_raise(
+        self, reserved_cost: float, role: str, requested_provider: str, provider: str, used_fallback: bool,
+    ) -> None:
+        if (not math.isfinite(self.max_budget_cny) or not math.isfinite(reserved_cost)
+                or self.spent_cny > self.max_budget_cny
+                or reserved_cost > self.remaining_budget_cny + 1e-12):
             self._append_audit_log(
                 role=role,
-                requested_provider=provider,
+                requested_provider=requested_provider,
                 used_provider=provider,
                 model="",
-                used_fallback=False,
+                used_fallback=used_fallback,
                 prompt_tokens=0,
                 completion_tokens=0,
                 cost_cny=0.0,
@@ -196,13 +219,13 @@ class LLMRouter:
 
     def check_live_configuration(self, roles: List[str]) -> None:
         for role in roles:
-            providers = self._resolve_role_providers(role)
-            if not any(self._has_credentials(p) for p in providers if p):
-                raise ModelCallError(f"No configured API key for role '{role}' (check .env)")
+            self._require_credentials(self._role_models(role))
 
-    def _has_credentials(self, provider: str) -> bool:
-        key, _, _ = self._get_provider_credentials(provider)
-        return bool(key and not key.lower().startswith("your_"))
+    def _require_credentials(self, model_keys: List[str]) -> None:
+        providers = [self.providers[self.models[key].provider] for key in model_keys]
+        if not any(provider.api_key() for provider in providers):
+            names = ", ".join(dict.fromkeys(provider.api_key_env for provider in providers))
+            raise ModelCallError(f"No configured API key (check environment variables {names})")
 
     def _mock_completion(
         self,
@@ -229,30 +252,17 @@ class LLMRouter:
 
     def _live_completion(
         self,
-        provider: str,
+        model_key: str,
         messages: List[Dict[str, str]],
         expect_json: bool,
         max_tokens: int,
-        temperature: float,
+        temperature: Optional[float],
     ) -> Tuple[str, Optional[Dict[str, Any]], Optional[int], Optional[int], str]:
-        api_key, base_url, model = self._get_provider_credentials(provider)
-        kwargs: Dict[str, Any] = {
-            "model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
-        }
-        if expect_json:
-            kwargs["response_format"] = {"type": "json_object"}
-        # Every wire attempt must pass our own budget reservation.
-        with OpenAI(api_key=api_key, base_url=base_url, timeout=self.timeout_seconds, max_retries=0) as client:
-            resp = client.chat.completions.create(**kwargs)
-        content = resp.choices[0].message.content or ""
-        parsed = json.loads(content) if expect_json else None
-        if expect_json and not isinstance(parsed, dict):
-            raise ValueError("Expected one JSON object")
-        # Missing usage means the request may have consumed the full reservation.
-        usage = resp.usage
-        p_tok = getattr(usage, "prompt_tokens", None)
-        c_tok = getattr(usage, "completion_tokens", None)
-        return content, parsed, p_tok, c_tok, model
+        model = self.models[model_key]
+        provider = self.providers[model.provider]
+        return ADAPTERS[provider.adapter].complete(
+            provider, model, messages, expect_json, max_tokens, temperature, self.timeout_seconds
+        )
 
     def _append_audit_log(
         self,
@@ -297,34 +307,41 @@ class LLMRouter:
         *,
         expect_json: bool = True,
         max_tokens: int = 512,
-        temperature: float = 0.0,
+        temperature: Optional[float] = None,
         provider_override: Optional[str] = None,
         mock_payload: Optional[Dict[str, Any]] = None,
     ) -> LLMResponse:
         """按角色执行模型调用：预算预检 -> 主力调用 -> 失败自动降级 Qwen -> 脱敏审计日志。"""
-        primary_provider, fallback_provider = self._resolve_role_providers(role, provider_override)
-        if max_tokens <= 0:
-            raise ValueError("max_tokens must be positive")
+        routes = self._role_models(role, provider_override)
+        primary_provider = self.models[routes[0]].provider
+        if type(max_tokens) is not int or max_tokens <= 0:
+            raise ValueError("max_tokens must be a positive integer")
 
-        providers = [primary_provider] if role == "final_reviewer" else [primary_provider, fallback_provider]
-        for provider in dict.fromkeys(providers):
-            if not provider or (not self.mock_mode and not self._has_credentials(provider)):
+        if not self.mock_mode:
+            self._require_credentials(routes)
+        for model_key in routes:
+            model_config = self.models[model_key]
+            provider = model_config.provider
+            provider_config = self.providers[provider]
+            if not self.mock_mode and not provider_config.api_key():
                 continue
-            attempts = 1 if self.mock_mode or role == "final_reviewer" else 1 + self.max_retries
+            retries = provider_config.max_retries if self.max_retries is None else self.max_retries
+            attempts = 1 if self.mock_mode or role == "final_reviewer" else 1 + retries
+            used_fallback = model_key != routes[0]
             for _ in range(attempts):
-                reserved = self.estimate_reserved_cost_cny(provider, messages, max_tokens)
+                reserved = self.estimate_reserved_cost_cny(model_key, messages, max_tokens)
                 with self._lock:
-                    self._check_budget_or_raise(reserved, role, provider)
+                    self._check_budget_or_raise(reserved, role, primary_provider, provider, used_fallback)
                     self._reserved_cny += reserved
 
                 started = time.perf_counter()
                 cost = reserved
                 status = "failed_reserved"
                 p_tok = c_tok = None
-                model = self._get_provider_credentials(provider)[2]
+                model = model_config.model_id()
                 try:
                     if self.mock_mode:
-                        if provider == primary_provider and role in self.simulate_primary_failure_roles:
+                        if not used_fallback and role in self.simulate_primary_failure_roles:
                             cost = 0.0
                             raise ModelCallError("Simulated failure")
                         content, parsed, p_tok, c_tok = self._mock_completion(
@@ -333,7 +350,7 @@ class LLMRouter:
                         c_tok = min(c_tok, max_tokens)
                     else:
                         content, parsed, p_tok, c_tok, model = self._live_completion(
-                            provider, messages, expect_json, max_tokens, temperature
+                            model_key, messages, expect_json, max_tokens, temperature
                         )
                     if p_tok is not None and c_tok is not None and min(p_tok, c_tok) >= 0:
                         cost = self.estimate_cost_cny(provider, p_tok, c_tok)
@@ -350,16 +367,23 @@ class LLMRouter:
                         self.spent_cny = round(self.spent_cny + cost, 8)
                         self.call_count += 1
                         if status.startswith("ok"):
-                            self.role_providers_used[role] = provider
+                            if self.spent_cny + self._reserved_cny > self.max_budget_cny + 1e-12:
+                                # Keep actual provider usage in the ledger even when it exceeds its reservation.
+                                status = "budget_exceeded_usage"
+                            else:
+                                self.role_providers_used[role] = provider
+                                self._role_models_used[role] = model
                         self._append_audit_log(
                             role=role, requested_provider=primary_provider, used_provider=provider,
-                            model=model, used_fallback=provider != primary_provider,
+                            model=model, used_fallback=used_fallback,
                             prompt_tokens=p_tok or 0, completion_tokens=c_tok or 0, cost_cny=cost,
                             latency_ms=latency, status=status,
                         )
+                if status == "budget_exceeded_usage":
+                    raise BudgetExceededError("Reported usage exceeded the available task budget")
                 return LLMResponse(
                     role=role, requested_provider=primary_provider, used_provider=provider, model=model,
-                    content=content, parsed_json=parsed, used_fallback=provider != primary_provider,
+                    content=content, parsed_json=parsed, used_fallback=used_fallback,
                     mock_mode=self.mock_mode, prompt_tokens=p_tok or 0, completion_tokens=c_tok or 0,
                     cost_cny=cost, latency_ms=round(latency, 2),
                 )

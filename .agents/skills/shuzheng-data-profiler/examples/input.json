@@ -1,0 +1,5 @@
+[
+  "inspect",
+  "--data",
+  "data/fixtures/case_02_denominator_error.csv"
+]

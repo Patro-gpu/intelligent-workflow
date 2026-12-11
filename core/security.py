@@ -14,7 +14,8 @@ from io import BytesIO, TextIOWrapper
 import csv
 from pathlib import Path, PureWindowsPath
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import unicodedata
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -66,11 +67,25 @@ def resolve_safe_path(
     raise SecurityError("Path is outside allowed roots")
 
 
+def _formula_prefixed(text: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", text)
+    return normalized.startswith(("\t", "\r")) or normalized.lstrip().startswith(_FORMULA_PREFIXES)
+
+
+def _suspicious_header(text: str) -> bool:
+    normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return (
+        _formula_prefixed(text)
+        or any(unicodedata.category(char) in {"Cc", "Cf"} for char in text)
+        or any(hint in normalized for hint in _PROMPT_INJECTION_HINTS)
+    )
+
+
 def sanitize_cell_for_export(value: Any) -> Any:
     """防止电子表格公式注入：以危险前缀开头的字符串添加单引号转义。"""
     if not isinstance(value, str):
         return value
-    if value and value[0] in _FORMULA_PREFIXES:
+    if _formula_prefixed(value):
         return "'" + value
     return value
 
@@ -148,6 +163,8 @@ class DatasetRegistry:
         suffix = safe_path.suffix.lower()
         if suffix not in (".csv", ".xlsx"):
             raise SecurityError(f"Unsupported table format '{suffix}'. Allowed: .csv, .xlsx")
+        if sheet_name is not None and (suffix != ".xlsx" or not sheet_name):
+            raise SecurityError("A sheet selector requires an XLSX workbook and a non-empty name")
         if not safe_path.exists() or not safe_path.is_file():
             raise SecurityError(f"Data file does not exist or is not a regular file: {safe_path}")
 
@@ -161,31 +178,43 @@ class DatasetRegistry:
             raw_bytes = stream.read(self.max_file_size_bytes + 1)
         if len(raw_bytes) > self.max_file_size_bytes:
             raise SecurityError("File exceeds byte limit")
-        hash_input = raw_bytes if not sheet_name else raw_bytes + f"::{sheet_name}".encode("utf-8")
-        dataset_hash = hashlib.sha256(hash_input).hexdigest()
+        snapshot_hash = hashlib.sha256(raw_bytes)
+        dataset_hash = snapshot_hash.hexdigest()
+        if sheet_name is not None:
+            sheet_identity = b"shuzheng:xlsx-sheet:v1\0" + snapshot_hash.digest() + sheet_name.encode("utf-8")
+            dataset_hash = hashlib.sha256(sheet_identity).hexdigest()
+        csv_header = None
 
         if suffix == ".xlsx":
             from core.office_io import read_xlsx_to_dataframe
 
-            df = read_xlsx_to_dataframe(safe_path, sheet_name=sheet_name)
+            df = read_xlsx_to_dataframe(
+                raw_bytes, sheet_name=sheet_name, max_file_bytes=self.max_file_size_bytes,
+                max_rows=self.max_rows, max_cols=self.max_cols,
+            )
         else:
+            # A NUL can truncate a field in the pandas C parser.
+            if b"\0" in raw_bytes:
+                raise SecurityError("NUL is not supported in CSV fields")
             # Bound the dimensions before pandas allocates columns. Hash and parse the same snapshot.
-            width = None
             try:
                 with TextIOWrapper(BytesIO(raw_bytes), encoding="utf-8-sig", newline="") as stream:
                     rows = (row for row in csv.reader(stream, strict=True) if row)
                     for index, row in enumerate(rows):
                         if index > self.max_rows:
                             raise SecurityError(f"Row count exceeds limit of {self.max_rows}")
-                        if width is None:
-                            width = len(row)
-                            if width > self.max_cols:
+                        if csv_header is None:
+                            csv_header = row
+                            if len(row) > self.max_cols:
                                 raise SecurityError(f"Column count exceeds limit of {self.max_cols}")
-                        elif len(row) > width:
+                        elif len(row) > len(csv_header):
                             raise SecurityError("Row contains fields outside the CSV header")
             except (csv.Error, UnicodeError) as exc:
                 raise SecurityError("Invalid UTF-8 CSV input") from exc
-            df = pd.read_csv(BytesIO(raw_bytes), nrows=self.max_rows + 1)
+            try:
+                df = pd.read_csv(BytesIO(raw_bytes), nrows=self.max_rows + 1)
+            except pd.errors.EmptyDataError:
+                df = pd.DataFrame()
         row_count, col_count = df.shape
         if row_count > self.max_rows:
             raise SecurityError(f"Row count {row_count} exceeds limit of {self.max_rows}")
@@ -205,10 +234,11 @@ class DatasetRegistry:
         for idx, raw_col in enumerate(df.columns, start=1):
             col_id = f"col_{idx:02d}"
             raw_col_str = str(raw_col)
-            raw_name_hash = hashlib.sha256(raw_col_str.encode("utf-8")).hexdigest()
+            # pandas may disambiguate a duplicate CSV header.
+            source_header = csv_header[idx - 1] if csv_header is not None else raw_col_str
+            raw_name_hash = hashlib.sha256(source_header.encode("utf-8")).hexdigest()
             sanitized_name = sanitize_column_name(raw_col_str)
-            suspicious = any(h in raw_col_str.casefold() for h in _PROMPT_INJECTION_HINTS)
-            if suspicious or raw_col_str.lstrip().startswith(_FORMULA_PREFIXES) or _CONTROL_CHAR_RE.search(raw_col_str):
+            if _suspicious_header(source_header) or _suspicious_header(raw_col_str):
                 sanitized_name = col_id
                 quality_warnings.append(f"{col_id}: suspicious header isolated via safe col_id mapping")
             series = df.iloc[:, idx - 1]
@@ -242,13 +272,8 @@ class DatasetRegistry:
                 if inf_count > 0:
                     quality_warnings.append(f"{col_id}: contains {inf_count} infinite (+/-Inf) value(s)")
 
-                # Check formula-like string cells
-                formula_cells = int(
-                    series.dropna()
-                    .astype(str)
-                    .map(lambda s: bool(s) and s[0] in _FORMULA_PREFIXES)
-                    .sum()
-                )
+                # Empty pandas string arrays can reduce to "" instead of numeric zero.
+                formula_cells = sum(_formula_prefixed(str(value)) for value in series.dropna())
                 if formula_cells > 0:
                     quality_warnings.append(
                         f"{col_id}: contains {formula_cells} formula-prefixed cell(s); sanitize on export"

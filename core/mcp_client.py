@@ -22,6 +22,19 @@ class MCPToolError(ValueError):
     """The statistical server rejected the request or returned invalid data."""
 
 
+@contextmanager
+def _protocol_errors(operation: str) -> Iterator[None]:
+    """Normalize SDK, subprocess and response-decoding errors at the I/O boundary."""
+    try:
+        yield
+    except MCPToolError:
+        raise
+    except Exception:
+        # The SDK can wrap connection failures in an AnyIO exception group.
+        # Cancellation and process interrupts derive from BaseException.
+        raise MCPToolError(f"Statistical MCP {operation} failed") from None
+
+
 class StatMCPClient:
     """Use as an async context manager; registration is a trusted startup operation."""
 
@@ -39,15 +52,15 @@ class StatMCPClient:
     ) -> None:
         config_path = Path(config_path).absolute()
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))["servers"]["stat_mcp"]
-        args = ["-m", "skills.skill_2_stat_mcp.server", "--config", str(config_path), "--run-id", run_id]
+        args = ["-m", "skills.skill_2_stat_mcp.server", "--config", str(config_path), f"--run-id={run_id}"]
         if data_path is not None:
             args.extend(["--data", str(Path(data_path).absolute())])
         if dataset_id is not None:
-            args.extend(["--dataset-id", dataset_id])
+            args.append(f"--dataset-id={dataset_id}")
         if dataset_hash is not None:
             args.extend(["--dataset-hash", dataset_hash])
         if sheet_name is not None:
-            args.extend(["--sheet", sheet_name])
+            args.append(f"--sheet={sheet_name}")
         if output_root is not None:
             args.extend(["--output-root", str(Path(output_root).absolute())])
         if allowed_roots is not None:
@@ -60,6 +73,7 @@ class StatMCPClient:
             command=sys.executable, args=args, cwd=_REPO_ROOT,
             env={"PYTHONPATH": str(_REPO_ROOT), "PYTHONUTF8": "1"},
         )
+        self._dataset_hash = dataset_hash
         self._timeout = timedelta(seconds=config["timeout_seconds"])
         self._stack: AsyncExitStack | None = None
         self._session: ClientSession | None = None
@@ -68,18 +82,20 @@ class StatMCPClient:
     async def __aenter__(self) -> StatMCPClient:
         if self._stack is not None:
             raise RuntimeError("Session is already active")
-        async with AsyncExitStack() as stack:
-            read, write = await stack.enter_async_context(stdio_client(self._params))
-            session = await stack.enter_async_context(ClientSession(read, write, read_timeout_seconds=self._timeout))
-            await session.initialize()
-            self._stack = stack.pop_all()
-            self._session = session
+        with _protocol_errors("initialization"):
+            async with AsyncExitStack() as stack:
+                read, write = await stack.enter_async_context(stdio_client(self._params))
+                session = await stack.enter_async_context(ClientSession(read, write, read_timeout_seconds=self._timeout))
+                await session.initialize()
+                self._stack = stack.pop_all()
+                self._session = session
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         stack, self._stack, self._session = self._stack, None, None
         if stack is not None:
-            await stack.aclose()
+            with _protocol_errors("shutdown"):
+                await stack.aclose()
 
     @property
     def _connected(self) -> ClientSession:
@@ -98,17 +114,20 @@ class StatMCPClient:
             self.timings.append({"operation": operation, "ok": ok, "elapsed_ms": (perf_counter() - start) * 1000})
 
     async def list_tools(self) -> list[dict[str, Any]]:
-        with self._timed("list_tools"):
-            result = await self._connected.list_tools()
-            if {t.name for t in result.tools} != STAT_TOOLS or len(result.tools) != len(STAT_TOOLS):
+        session = self._connected
+        with self._timed("list_tools"), _protocol_errors("discovery"):
+            result = await session.list_tools()
+            if (result.nextCursor is not None or {t.name for t in result.tools} != STAT_TOOLS
+                    or len(result.tools) != len(STAT_TOOLS)):
                 raise MCPToolError("Unexpected statistical tool manifest")
             return [tool.model_dump(mode="json", exclude_none=True) for tool in result.tools]
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict | list[dict]:
         if tool_name not in STAT_TOOLS:
             raise MCPToolError("Unknown statistical tool")
-        with self._timed(tool_name):
-            result = await self._connected.call_tool(tool_name, arguments)
+        session = self._connected
+        with self._timed(tool_name), _protocol_errors(tool_name):
+            result = await session.call_tool(tool_name, arguments)
             if result.isError:
                 raise MCPToolError(f"Statistical tool rejected request: {tool_name}")
             # FastMCP v1 serializes a list as one text block per item. This
@@ -118,6 +137,10 @@ class StatMCPClient:
             records = [json.loads(item.text) for item in result.content]
             if not all(isinstance(item, dict) for item in records):
                 raise MCPToolError("Unexpected statistical response shape")
+            if self._dataset_hash is not None and any(
+                item.get("dataset_hash") != self._dataset_hash for item in records
+            ):
+                raise MCPToolError("Evidence does not match the registered dataset")
             if tool_name == "get_evidence":
                 return records
             if len(records) != 1:

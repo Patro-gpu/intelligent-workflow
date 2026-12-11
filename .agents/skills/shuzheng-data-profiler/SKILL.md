@@ -51,5 +51,7 @@ python -m skills.skill_1_data_profiler.cli inspect --data data/fixtures/case_04_
 
 ## 4. 最小可运行示例
 
+在仓库根目录运行 `shuzheng-inspect`，按顺序传入 [input.json](examples/input.json) 中的参数。示例复用仓库内 20 行合成数据，[output.json](examples/output.json) 摘录可核对的输出字段。
+
 - **正向体检**：`shuzheng-inspect inspect --data data/fixtures/case_03_promo_confounding.csv` → 返回 `row_count=200`、`candidate_group_cols=["col_02", "col_03"]` 及分位数摘要。
 - **异常与安全隔离**：`case_06_malicious_headers.csv` 触发 `suspicious header isolated` 预警；`case_07_corrupted_values.csv` 检出 `NaN`/`+/-Inf`；越权路径（如 `../../etc/passwd`）抛出 `SecurityError`。

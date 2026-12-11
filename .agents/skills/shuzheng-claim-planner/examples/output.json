@@ -1,0 +1,12 @@
+{
+  "claim_spec": {
+    "claim_id": "claim_cli",
+    "raw_text": "营业收入增长了 25%。",
+    "claim_type": "magnitude",
+    "metric": "growth_rate",
+    "target_value": 25.0,
+    "unit": "percent"
+  },
+  "planned_task_count": 2,
+  "model_diversity_lost": false
+}

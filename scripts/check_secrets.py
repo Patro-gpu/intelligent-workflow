@@ -29,7 +29,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "Suspicious hardcoded API_KEY/TOKEN assignment",
         re.compile(
-            r"(?i)(?:DEEPSEEK|DOUBAO|QWEN|PREMIUM|OPENAI|ARK|DASHSCOPE)_(?:API_KEY|TOKEN)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{16,})['\"]?"
+            r"(?i)(?:DEEPSEEK|DOUBAO|MINIMAX|QWEN|PREMIUM|OPENAI|ARK|DASHSCOPE)_(?:API_KEY|TOKEN)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{16,})['\"]?"
         ),
     ),
 ]

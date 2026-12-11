@@ -10,17 +10,22 @@ import pandas as pd
 import pytest
 
 from core.office_io import read_xlsx_to_dataframe, write_dataframe_to_xlsx
+from core.schema import EvidenceRecord, WorkflowState
 from core.security import DatasetRegistry, SecurityError
 from openclaw.install_skills import (
     ALLOWED_FRONTMATTER_KEYS,
     SKILL_DIRS,
     SKILL_NAME_PATTERN,
     discover_skill_sources,
+    main as install_skills_main,
     parse_skill_frontmatter,
     sync_skills,
 )
+from skills.skill_1_data_profiler.cli import main as skill_1_cli_main
 from skills.skill_1_data_profiler.skill import inspect_dataset
+from skills.skill_2_stat_mcp.cli import main as skill_2_cli_main
 from skills.skill_3_claim_planner.cli import main as skill_3_cli_main
+from skills.skill_3_claim_planner.skill import freeze_claim
 from skills.skill_4_evidence_auditor.cli import main as skill_4_cli_main
 from skills.skill_4_evidence_auditor.skill import (
     build_audit_verdict,
@@ -53,6 +58,18 @@ def test_all_four_skills_have_valid_skill_md_frontmatter() -> None:
         assert "当用户" in desc and "不要用于" in desc
 
 
+def test_preview_without_target_is_read_only(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert install_skills_main(["--dry-run"]) == 0
+    plan = capsys.readouterr().out
+    assert plan.count("dry_run_copy") == 4 and str(tmp_path / ".openclaw" / "skills") in plan
+    with pytest.raises(SystemExit) as exc:
+        install_skills_main([])
+    assert exc.value.code == 2
+    assert not (tmp_path / ".openclaw").exists()
+
+
 def test_openclaw_install_skills_dry_run_and_sync(tmp_path: Path) -> None:
     target = tmp_path / "openclaw_skills"
     dry_actions = sync_skills(target, dry_run=True)
@@ -67,6 +84,9 @@ def test_openclaw_install_skills_dry_run_and_sync(tmp_path: Path) -> None:
         assert synced_md.is_file()
         fm, _ = parse_skill_frontmatter(synced_md)
         assert fm["name"] == name
+        source_examples = REPO_ROOT / ".agents/skills" / name / "examples"
+        for example in source_examples.glob("*.json"):
+            assert (target / name / "examples" / example.name).read_bytes() == example.read_bytes()
 
     skip_actions = sync_skills(target, dry_run=False, force=False)
     assert all(a["action"] == "skip_exists" for a in skip_actions)
@@ -170,6 +190,23 @@ def test_xlsx_security_isolation_sheet_selection_and_formula_escape(tmp_path: Pa
     assert str(reloaded.iloc[0]["note"]).startswith("'=")
 
 
+@pytest.mark.parametrize("target,group", [("col_04", "col_03"), ("col_03", "col_02")])
+def test_monthly_orders_rejects_wrong_treatment_or_metric(target, group):
+    profile = DatasetRegistry([FIXTURES]).register_table(
+        FIXTURES / "case_09_ecommerce_ops_report.xlsx", sheet_name="Monthly_Ops"
+    )
+    claim = freeze_claim("领券组月均订单高于未领券组")
+    assert claim.metric == "monthly_orders_mean_diff"
+    record = EvidenceRecord(
+        evidence_id="ev", claim_id=claim.claim_id, dataset_hash=profile.dataset_hash,
+        tool_id="group_compare", result={"target_col_id": target, "group_col_id": group, "diff": 60},
+    )
+    state = WorkflowState(run_id="audit", claim_id=claim.claim_id, dataset_hash=profile.dataset_hash,
+                          evidence={"ev": record})
+    result = evaluate_evidence_rules(claim, state, profile=profile)
+    assert result.critical_gap and not result.core_supported
+
+
 def test_real_anonymized_cases_end_to_end_and_docx(tmp_path: Path) -> None:
     pytest.importorskip("mcp")
     from workflows.state_machine import AuditWorkflowRunner
@@ -218,3 +255,22 @@ def test_skill_3_cli_outputs_challenger_objections_on_xlsx(capsys: pytest.Captur
     assert payload["claim_spec"]["claim_type"] == "causal"
     assert len(payload["challenger_objections"]) >= 1
     assert payload["planned_task_count"] >= 2
+
+@pytest.mark.parametrize(("name", "cli"), [
+    ("shuzheng-data-profiler", skill_1_cli_main),
+    ("shuzheng-stat-mcp", skill_2_cli_main),
+    ("shuzheng-claim-planner", skill_3_cli_main),
+])
+def test_packaged_example_matches_cli_excerpt(name, cli, capsys, monkeypatch):
+    monkeypatch.chdir(REPO_ROOT)
+    examples = REPO_ROOT / ".agents" / "skills" / name / "examples"
+    arguments = json.loads((examples / "input.json").read_text(encoding="utf-8"))
+    expected = json.loads((examples / "output.json").read_text(encoding="utf-8"))
+
+    assert cli(arguments) == 0
+    actual = json.loads(capsys.readouterr().out)
+    for key, value in expected.items():
+        if isinstance(value, dict):
+            assert {field: actual[key][field] for field in value} == value
+        else:
+            assert actual[key] == value

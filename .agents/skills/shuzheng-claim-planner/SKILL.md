@@ -49,5 +49,7 @@ python -m skills.skill_3_claim_planner.cli challenge --data data/fixtures/case_0
 
 ## 4. 最小可运行示例
 
+在仓库根目录运行 `shuzheng-challenge`，按顺序传入 [input.json](examples/input.json) 中的参数。示例复用仓库内 20 行合成数据，[output.json](examples/output.json) 摘录可核对的输出字段。
+
 - **正向规划**：`case_03_promo_confounding.csv` 识别 `claim_type="causal"`，规划 `group_compare`（总体 + 按 `col_03` 分层）与 `sensitivity_check`（`winsorize_5pct`）。
 - **缺口识别**：`case_05_missing_confounder.csv` 配合 `--context` 自动标记 `issue_type="missing_field"` 且 `status="unresolvable"`，防止下游误判 `verified`。
