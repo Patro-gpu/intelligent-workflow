@@ -53,5 +53,7 @@ python -m skills.skill_2_stat_mcp.server
 
 ## 4. 最小可运行示例
 
+在仓库根目录运行 `shuzheng-verify`，按顺序传入 [input.json](examples/input.json) 中的参数。示例复用仓库内 20 行合成数据，[output.json](examples/output.json) 摘录可核对的输出字段。
+
 - **正向分层复算**：`case_03_promo_confounding.csv` 按 `col_03` 分层后总体 `diff=48.0`、两层 `strata.diff=0.0`，生成唯一 `ev_...`。
 - **异常与拦截**：`case_04_outlier_sensitivity.csv` 5% 缩尾后 `relative_change_ratio > 0.5`；传入未登记列名 `--target-col col_99` 抛出 `SecurityError` 并返回非零退出码。

@@ -39,7 +39,7 @@ from core.schema import (
     VerificationTask,
     WorkflowState,
 )
-from core.mcp_client import StatMCPClient
+from core.mcp_client import MCPToolError, StatMCPClient
 from core.security import SecurityError, resolve_safe_path, sandbox_root, validate_run_id
 from skills.skill_1_data_profiler.skill import build_default_registry
 
@@ -77,6 +77,7 @@ def should_escalate(state: WorkflowState, *, final_judge_enabled: bool = False) 
     """严控终裁门控：全部 12 项条件同时满足才允许触发盲化终裁（最多 1 次）。"""
     return (
         final_judge_enabled
+        and state.status is None
         and not state.judge_closed
         and state.judge_calls < 1
         and state.required_checks_complete
@@ -214,6 +215,8 @@ class AuditWorkflowRunner:
         while state.pending_tests:
             task = state.pending_tests[0]
             try:
+                if task.dataset_hash != state.dataset_hash or task.tool_id not in ALLOWED_MCP_TOOLS:
+                    raise ValueError("Task is outside the frozen audit")
                 params = self._parameters(task, state.run_id)
                 key = compute_request_key(state.dataset_hash, task.tool_id, task.tool_version, params)
                 if key in attempted:
@@ -247,7 +250,7 @@ class AuditWorkflowRunner:
                             or rec.dataset_hash != state.dataset_hash or rec.tool_version != task.tool_version
                             or rec.request_hash != key or rec.result_hash != digest
                             or rec.execution_status != "ok" or not rec.applicable
-                            or rec.evidence_id in state.evidence):
+                            or rec.evidence_id != f"ev_{key[:12]}" or rec.evidence_id in state.evidence):
                         raise ValueError("Evidence does not match the frozen task")
                     state.evidence[rec.evidence_id] = rec
                     state.executed_tests[key] = rec.evidence_id
@@ -298,55 +301,37 @@ class AuditWorkflowRunner:
         # ------------------------------------------------------------------
         # Stage 1: INIT
         # ------------------------------------------------------------------
-        if not raw_claim.strip() and claim_spec is None:
-            empty_claim = ClaimSpec(
-                claim_id="claim_empty",
-                raw_text="",
-                claim_type="descriptive",  # type: ignore[arg-type]
-                metric="unknown",
-            )
-            state = WorkflowState(
-                run_id=assigned_run_id,
-                claim_id=empty_claim.claim_id,
-                dataset_hash="",
-                critical_gap=True,
-                stop_reason="INIT_INVALID_INPUT",
-                remaining_budget=self.router.remaining_budget_cny,
-                remaining_tool_calls=self.max_tool_calls,
-            )
-            return self._finalize(empty_claim, state, trace, persist_outputs=persist_outputs)
+        claim_id = claim_spec.claim_id if claim_spec else f"claim_{assigned_run_id[-6:]}"
+        frozen_claim = claim_spec or ClaimSpec(
+            claim_id=claim_id if raw_claim.strip() else "claim_empty",
+            raw_text=raw_claim, claim_type="descriptive", metric="unknown",
+        )
+        state = WorkflowState(
+            run_id=assigned_run_id, claim_id=frozen_claim.claim_id, dataset_hash="",
+            remaining_budget=self.router.remaining_budget_cny,
+            reserved_judge_cost=0.10, remaining_tool_calls=self.max_tool_calls,
+        )
+        if not frozen_claim.raw_text.strip():
+            state.critical_gap = True
+            state.stop_reason = "INIT_INVALID_INPUT"
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
         profile = self.registry.register_table(data_path, sheet_name=sheet_name)
-        claim_id = f"claim_{assigned_run_id[-6:]}"
+        state.dataset_hash = profile.dataset_hash
+        if not profile.row_count or not profile.col_count:
+            state.critical_gap = True
+            state.stop_reason = "EMPTY_DATASET"
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
+
         try:
             frozen_claim = claim_spec or freeze_claim(
-                raw_claim,
-                claim_id=claim_id,
-                context_notes=context_notes,
-                router=self.router,
+                raw_claim, claim_id=claim_id, context_notes=context_notes, router=self.router,
             )
-        except BudgetExceededError:
-            placeholder = ClaimSpec(claim_id=claim_id, raw_text=raw_claim, claim_type="descriptive", metric="unknown")
-            stopped = WorkflowState(
-                run_id=assigned_run_id,
-                claim_id=claim_id,
-                dataset_hash=profile.dataset_hash,
-                critical_gap=True,
-                stop_reason="BUDGET_EXCEEDED",
-                remaining_tool_calls=self.max_tool_calls,
-            )
-            trace.append({"stage": "INIT", "event": "budget_exceeded"})
-            return self._finalize(placeholder, stopped, trace, persist_outputs=persist_outputs, export_docx=export_docx)
-        state = WorkflowState(
-            run_id=assigned_run_id,
-            round=1,
-            claim_id=frozen_claim.claim_id,
-            dataset_hash=profile.dataset_hash,
-            rule_version="1.0",
-            remaining_budget=self.router.remaining_budget_cny,
-            reserved_judge_cost=0.10,
-            remaining_tool_calls=self.max_tool_calls,
-        )
+        except (BudgetExceededError, ModelCallError) as exc:
+            state.critical_gap = True
+            state.stop_reason = "BUDGET_EXCEEDED" if isinstance(exc, BudgetExceededError) else "MODEL_UNAVAILABLE"
+            trace.append({"stage": "INIT", "event": state.stop_reason.lower()})
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
         trace.append({"stage": "INIT", "claim_id": frozen_claim.claim_id, "dataset_id": profile.dataset_id})
 
         # ------------------------------------------------------------------
@@ -367,7 +352,7 @@ class AuditWorkflowRunner:
             if (p_out.claim_id != state.claim_id or c_out.claim_id != state.claim_id
                     or any(issue.target_claim_id not in {state.claim_id, *(s.sub_claim_id for s in frozen_claim.sub_claims)}
                            for issue in issues_map.values())):
-                raise ValueError("Review references a different claim")
+                raise ModelCallError("Review references a different claim")
             state.critical_gap = any(
                 issue.requested_test and issue.requested_test.tool_id not in ALLOWED_MCP_TOOLS
                 for issue in issues_map.values()
@@ -397,10 +382,10 @@ class AuditWorkflowRunner:
                     "planned_tasks": len(tasks),
                 }
             )
-        except BudgetExceededError:
-            state.remaining_budget = self.router.remaining_budget_cny
-            state.stop_reason = "BUDGET_EXCEEDED"
-            trace.append({"stage": "BLIND_REVIEW", "event": "budget_exceeded"})
+        except (BudgetExceededError, ModelCallError) as exc:
+            state.critical_gap = True
+            state.stop_reason = "BUDGET_EXCEEDED" if isinstance(exc, BudgetExceededError) else "MODEL_UNAVAILABLE"
+            trace.append({"stage": "BLIND_REVIEW", "event": state.stop_reason.lower()})
             return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
         client = StatMCPClient(
@@ -423,9 +408,18 @@ class AuditWorkflowRunner:
         state: WorkflowState, trace: List[Dict[str, Any]], initial_conflict_override: Optional[Dict[str, Any]],
         disputed_issue: Optional[str],
     ) -> WorkflowState:
-        async with client:
-            await client.list_tools()
-            return await self._bounded_loop(client, profile, frozen_claim, state, trace, initial_conflict_override, disputed_issue)
+        try:
+            async with client:
+                await client.list_tools()
+                state = await self._bounded_loop(
+                    client, profile, frozen_claim, state, trace, initial_conflict_override, disputed_issue
+                )
+        except MCPToolError:
+            state.critical_gap = True
+            state.required_checks_complete = False
+            state.stop_reason = "MCP_UNAVAILABLE"
+            trace.append({"stage": "MCP_STDIO", "event": "session_failed"})
+        return state
 
     async def _bounded_loop(
         self, client: StatMCPClient, profile: DatasetProfile, frozen_claim: ClaimSpec,
@@ -493,43 +487,18 @@ class AuditWorkflowRunner:
             # 路由优先级 5: 第 1 轮存在未决争议且未关闭辩论 -> 进入第 2 轮 CROSS_REVIEW
             if state.round == 1 and not state.review_closed and state.unresolved_conflict and state.remaining_budget > 0:
                 state.round = 2
-                if self._cross_review_fn is not None:
-                    deltas = self._cross_review_fn(frozen_claim.model_copy(deep=True), state.model_copy(deep=True))
-                elif not self.router.mock_mode:
-                    snapshot = {"claim": frozen_claim.model_dump(mode="json"), "dataset_id": profile.dataset_id,
-                                "evidence": [_model_evidence(ev) for ev in state.evidence.values()]}
-                    prompt = ("Return one JSON incremental action using this schema. Use only the five "
-                              "statistical tools from the first review and existing evidence IDs. "
-                              + json.dumps(CrossReviewDelta.model_json_schema()))
-                    deltas = []
-                    try:
-                        for role in ("primary_reviewer", "challenger"):
-                            reply = self.router.complete(role, [
-                                {"role": "system", "content": prompt},
-                                {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
-                            ], expect_json=True)
-                            delta = CrossReviewDelta.model_validate(reply.parsed_json)
-                            if delta.claim_id != frozen_claim.claim_id:
-                                raise ModelCallError("Cross review references another claim")
-                            deltas.append((role, delta))
-                    except BudgetExceededError:
-                        state.stop_reason = "BUDGET_EXCEEDED"
-                        state.review_closed = True
-                        break
-                    finally:
-                        state.model_diversity_lost |= self.router.model_diversity_lost
-                        state.remaining_budget = self.router.remaining_budget_cny
-                else:
-                    deltas = [
-                        (
-                            "primary_reviewer",
-                            CrossReviewDelta(
-                                claim_id=frozen_claim.claim_id,
-                                action=ReviewAction.NO_NEW_EVIDENCE,
-                                rationale="No additional whitelisted tests proposed.",
-                            ),
-                        )
-                    ]
+                try:
+                    deltas = self._cross_review(frozen_claim, profile, state)
+                    if any(delta.claim_id != frozen_claim.claim_id for _, delta in deltas):
+                        raise ModelCallError("Cross review references another claim")
+                except (BudgetExceededError, ModelCallError) as exc:
+                    state.stop_reason = "BUDGET_EXCEEDED" if isinstance(exc, BudgetExceededError) else "MODEL_UNAVAILABLE"
+                    state.review_closed = True
+                    trace.append({"stage": "CROSS_REVIEW", "event": state.stop_reason.lower()})
+                    break
+                finally:
+                    state.model_diversity_lost |= self.router.model_diversity_lost
+                    state.remaining_budget = self.router.remaining_budget_cny
 
                 new_tasks, made_progress, stop_reason = evaluate_cross_review_deltas(
                     deltas,
@@ -639,6 +608,41 @@ class AuditWorkflowRunner:
             break
 
         return state
+
+    def _cross_review(
+        self, frozen_claim: ClaimSpec, profile: DatasetProfile, state: WorkflowState,
+    ) -> List[Tuple[str, CrossReviewDelta]]:
+        if self._cross_review_fn is not None:
+            return self._cross_review_fn(frozen_claim.model_copy(deep=True), state.model_copy(deep=True))
+        if not self.router.mock_mode:
+            snapshot = {"claim": frozen_claim.model_dump(mode="json"), "dataset_id": profile.dataset_id,
+                        "evidence": [_model_evidence(ev) for ev in state.evidence.values()]}
+            prompt = ("Return one JSON incremental action using this schema. Use only the five "
+                      "statistical tools from the first review and existing evidence IDs. "
+                      + json.dumps(CrossReviewDelta.model_json_schema()))
+            deltas = []
+            for role in ("primary_reviewer", "challenger"):
+                reply = self.router.complete(role, [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
+                ], expect_json=True)
+                try:
+                    delta = CrossReviewDelta.model_validate(reply.parsed_json)
+                except ValueError:
+                    raise ModelCallError("Invalid cross review response") from None
+                deltas.append((role, delta))
+        else:
+            deltas = [
+                (
+                    "primary_reviewer",
+                    CrossReviewDelta(
+                        claim_id=frozen_claim.claim_id,
+                        action=ReviewAction.NO_NEW_EVIDENCE,
+                        rationale="No additional whitelisted tests proposed.",
+                    ),
+                )
+            ]
+        return deltas
 
     def _finalize(
         self,

@@ -1,0 +1,11 @@
+[
+  "verify",
+  "--data",
+  "data/fixtures/case_02_denominator_error.csv",
+  "--tool",
+  "aggregate",
+  "--target-col",
+  "col_02",
+  "--metric",
+  "sum"
+]

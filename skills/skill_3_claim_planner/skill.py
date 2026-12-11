@@ -107,6 +107,10 @@ def _infer_metric_name(text: str, unit: Optional[str]) -> str:
         return "growth_rate"
     if "营收" in text or "收入" in text:
         return "revenue"
+    if re.search(r"日均\s*gmv\b", text, flags=re.IGNORECASE | re.ASCII):
+        return "daily_gmv_cny_mean_diff"
+    if re.search(r"月均\s*订单", text):
+        return "monthly_orders_mean_diff"
     if "订单" in text or unit == "orders":
         return "orders_mean_diff"
     return "target_metric"
@@ -532,7 +536,8 @@ def deduplicate_and_plan_tasks(
                 rule_id=issue.rule_id,
                 target_key=target_key,
             )
-            if issue_key not in deduped_issues:
+            # Reviewer ordering must not discard an explicitly unresolvable gap.
+            if issue_key not in deduped_issues or issue.status == IssueStatus.UNRESOLVABLE:
                 deduped_issues[issue_key] = issue
 
             req = issue.requested_test

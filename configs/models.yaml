@@ -1,8 +1,85 @@
+# roles -> models -> providers. The legacy role keys provider/fallback select
+# same-named default models. A role may select another model with model/fallback_model.
+providers:
+  deepseek:
+    adapter: openai_compatible
+    base_url: https://api.deepseek.com/v1
+    base_url_env: DEEPSEEK_BASE_URL
+    api_key_env: DEEPSEEK_API_KEY
+    timeout_seconds: 30
+    max_retries: 1
+  doubao:
+    adapter: openai_compatible
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    base_url_env: DOUBAO_BASE_URL
+    api_key_env: DOUBAO_API_KEY
+    timeout_seconds: 30
+    max_retries: 1
+  minimax:
+    adapter: openai_compatible
+    base_url: https://api.minimaxi.com/v1
+    base_url_env: MINIMAX_BASE_URL
+    api_key_env: MINIMAX_API_KEY
+    timeout_seconds: 60
+    max_retries: 1
+  qwen:
+    adapter: openai_compatible
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    base_url_env: QWEN_BASE_URL
+    api_key_env: QWEN_API_KEY
+    timeout_seconds: 30
+    max_retries: 1
+  premium:
+    adapter: openai_compatible
+    base_url: https://api.openai.com/v1
+    base_url_env: PREMIUM_BASE_URL
+    api_key_env: PREMIUM_API_KEY
+    timeout_seconds: 30
+    max_retries: 1
+
+models:
+  deepseek:
+    provider: deepseek
+    model: deepseek-chat
+    model_env: DEEPSEEK_MODEL
+    temperature: 0.0
+    response_format: {type: json_object}
+    provider_options: {}
+  doubao:
+    provider: doubao
+    model: doubao-1-5-pro-32k-250115
+    model_env: DOUBAO_MODEL
+    temperature: 0.0
+    response_format: {type: json_object}
+    provider_options: {}
+  minimax:
+    provider: minimax
+    model: MiniMax-M4
+    model_env: MINIMAX_MODEL
+    temperature: 0.1
+    response_format: {type: json_object}
+    provider_options: {}
+  qwen:
+    provider: qwen
+    model: qwen-plus
+    model_env: QWEN_MODEL
+    temperature: 0.0
+    response_format: {type: json_object}
+    provider_options: {}
+  premium:
+    provider: premium
+    model: gpt-4o
+    model_env: PREMIUM_MODEL
+    temperature: 0.0
+    response_format: {type: json_object}
+    provider_options: {}
+
 roles:
   primary_reviewer:
     provider: deepseek
     fallback: qwen
   challenger:
+    # To switch challenger to MiniMax-M4 in live runs, add: model: minimax
     provider: doubao
     fallback: qwen
   reality_checker:
@@ -31,6 +108,9 @@ pricing_cny_per_1k_tokens:
   doubao:
     input: 0.001
     output: 0.004
+  minimax:
+    input: 0.0022
+    output: 0.0088
   qwen:
     input: 0.001
     output: 0.004

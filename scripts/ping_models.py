@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -22,15 +23,29 @@ from core.llm_router import LLMRouter  # noqa: E402
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ping configured LLM providers for connectivity and JSON stability.")
+    parser.add_argument(
+        "--challenger",
+        default=None,
+        help="Challenger provider to ping (default: minimax if MINIMAX_API_KEY is set without DOUBAO_API_KEY, else doubao)",
+    )
+    parser.add_argument("--include-minimax", action="store_true", help="Also ping MiniMax provider")
     parser.add_argument("--include-qwen", action="store_true", help="Also ping Qwen fallback provider")
     parser.add_argument("--include-premium", action="store_true", help="Also ping premium final judge provider")
     args = parser.parse_args()
 
     router = LLMRouter()
+    default_challenger = (
+        "minimax"
+        if os.getenv("MINIMAX_API_KEY", "").strip() and not os.getenv("DOUBAO_API_KEY", "").strip()
+        else "doubao"
+    )
+    challenger_provider = args.challenger or default_challenger
     targets: list[tuple[str, str]] = [
         ("primary_reviewer", "deepseek"),
-        ("challenger", "doubao"),
+        ("challenger", challenger_provider),
     ]
+    if args.include_minimax and challenger_provider != "minimax":
+        targets.append(("challenger_alt", "minimax"))
     if args.include_qwen:
         targets.append(("fallback_check", "qwen"))
     if args.include_premium:

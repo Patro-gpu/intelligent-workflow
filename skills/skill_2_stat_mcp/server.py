@@ -122,7 +122,7 @@ def build_mcp_server(engine: Optional[StatAuditEngine] = None, *, run_id: str = 
 
 
 def main() -> None:  # pragma: no cover
-    parser = argparse.ArgumentParser(description="Run the scoped statistical stdio server")
+    parser = argparse.ArgumentParser(description="Run the scoped statistical stdio server", allow_abbrev=False)
     parser.add_argument("--config", type=Path, default=DEFAULT_MCP_CONFIG)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--dataset-id")
@@ -132,6 +132,8 @@ def main() -> None:  # pragma: no cover
     parser.add_argument("--read-root", type=Path, action="append")
     parser.add_argument("--output-root", type=Path)
     args = parser.parse_args()
+    if args.data is None and any(value is not None for value in (args.dataset_id, args.dataset_hash, args.sheet)):
+        parser.error("--dataset-id, --dataset-hash and --sheet require --data")
     sandbox = load_sandbox_config(args.config)
     registry = DatasetRegistry(
         allowed_roots=args.read_root or [REPO_ROOT / root for root in sandbox["allowed_read_roots"]],

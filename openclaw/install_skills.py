@@ -4,11 +4,11 @@
 遵循 Agent Skills 开放规范（https://agentskills.io/specification）：
 - 源目录统一位于 `.agents/skills/<skill-name>/`，保证目录名与 SKILL.md 的 `name` 严格一致；
 - 同步前自动校验 `name` 正则（小写字母/数字/连字符）、目录名一致性、标准 Frontmatter 键与行数上限；
-- 兼容 Windows（PowerShell / CMD）与 macOS / Linux，仅使用标准库 `pathlib`、`shutil` 与 `yaml`。
+- 兼容 Windows（PowerShell / CMD）与 macOS / Linux，使用 Python 标准库和 PyYAML。
 
 示例：
-    python openclaw/install_skills.py --target ./tmp_openclaw_skills --dry-run
-    python openclaw/install_skills.py --target ~/.openclaw/skills --force
+    python openclaw/install_skills.py --dry-run
+    python openclaw/install_skills.py --target ~/.openclaw/skills
 """
 
 from __future__ import annotations
@@ -153,8 +153,7 @@ def main(argv: List[str] | None = None) -> int:
     )
     parser.add_argument(
         "--target",
-        required=True,
-        help="Target OpenClaw or WorkBuddy skills directory (e.g. ~/.openclaw/skills)",
+        help="Required for installation. Dry runs default to ~/.openclaw/skills.",
     )
     parser.add_argument(
         "--dry-run",
@@ -174,8 +173,10 @@ def main(argv: List[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if not args.target and not args.dry_run:
+        parser.error("--target is required for installation")
     actions = sync_skills(
-        args.target,
+        args.target or "~/.openclaw/skills",
         dry_run=args.dry_run,
         force=args.force,
         mode=args.mode,
