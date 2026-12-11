@@ -120,6 +120,15 @@ def test_empty_csv_is_registered_with_accurate_dimensions(tmp_path, content, col
     path.write_bytes(content)
     profile = DatasetRegistry([tmp_path]).register_table(path)
     assert (profile.row_count, profile.col_count) == (0, cols)
+    assert not any("formula-prefixed" in warning for warning in profile.quality_warnings)
+
+
+def test_formula_count_ignores_missing_cells_and_counts_text_prefixes(tmp_path):
+    path = tmp_path / "mixed.csv"
+    path.write_text("label,amount\n,1\nordinary,2\n  =1,3\n@x,4\n", encoding="utf-8")
+    profile = DatasetRegistry([tmp_path]).register_table(path)
+    warnings = [item for item in profile.quality_warnings if "formula-prefixed" in item]
+    assert len(warnings) == 1 and warnings[0].startswith("col_01: contains 2 formula-prefixed")
 
 
 @pytest.mark.parametrize("columns", [[], ["value"]])

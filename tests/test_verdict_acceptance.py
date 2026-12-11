@@ -22,6 +22,7 @@ from core.schema import (
     SubClaim,
     ToolRequest,
     VerdictStatus,
+    VerificationTask,
     WorkflowState,
 )
 from skills.skill_2_stat_mcp.engine import StatAuditEngine

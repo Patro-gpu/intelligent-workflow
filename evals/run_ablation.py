@@ -125,7 +125,10 @@ def run_ablation(
     output_dir: Path = REPO_ROOT / "workspace/outputs/evals",
     live: bool = False,
     budget_cny: float | None = None,
+    challenger: str | None = None,
 ) -> Dict[str, Any]:
+    if challenger is not None and not live:
+        raise ValueError("--challenger requires --live")
     fixtures_dir = FIXTURES_FULL_DIR if scale == "full" else FIXTURES_DIR
     manifest_path = resolve_safe_path(fixtures_dir / "manifest.json", [fixtures_dir])
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -140,6 +143,9 @@ def run_ablation(
         # All systems and cases share one experiment ceiling. The configured task cap
         # also bounds each case because the experiment cannot exceed it.
         live_router = LLMRouter(mock_mode=False, log_dir=log_dir)
+        if challenger is not None:
+            # Override this experiment only, before credential checks. Keep the configured fallback.
+            live_router.roles_cfg["challenger"]["model"] = challenger
         if budget_cny is not None:
             if not math.isfinite(budget_cny) or budget_cny < 0:
                 raise ValueError("Budget must be finite and non-negative")
@@ -199,12 +205,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scale", choices=["mvp", "full"], default="full", help="Benchmark scale (mvp=7, full=20)")
     parser.add_argument("--enable-final-judge", action="store_true", help="Enable optional final judge in R5")
     parser.add_argument("--live", action="store_true", help="Use real API providers (default: offline mock)")
+    parser.add_argument("--challenger", choices=["doubao", "minimax", "qwen"],
+                        help="Override the live challenger for this run only (default: configured role)")
     parser.add_argument("--budget-cny", type=float, help="Lower the shared live experiment cap (MAX_TASK_BUDGET_CNY)")
     args = parser.parse_args(argv)
+    if args.challenger and not args.live:
+        parser.error("--challenger requires --live")
 
     try:
         result = run_ablation(scale=args.scale, enable_final_judge=args.enable_final_judge,
-                              live=args.live, budget_cny=args.budget_cny)
+                              live=args.live, budget_cny=args.budget_cny, challenger=args.challenger)
     except (BudgetExceededError, ModelCallError) as exc:
         parser.exit(2, f"Evaluation stopped: {exc}\n")
     except ValidationError:

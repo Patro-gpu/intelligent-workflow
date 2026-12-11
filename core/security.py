@@ -272,13 +272,8 @@ class DatasetRegistry:
                 if inf_count > 0:
                     quality_warnings.append(f"{col_id}: contains {inf_count} infinite (+/-Inf) value(s)")
 
-                # Check formula-like string cells
-                formula_cells = int(
-                    series.dropna()
-                    .astype(str)
-                    .map(_formula_prefixed)
-                    .sum()
-                )
+                # Empty pandas string arrays can reduce to "" instead of numeric zero.
+                formula_cells = sum(_formula_prefixed(str(value)) for value in series.dropna())
                 if formula_cells > 0:
                     quality_warnings.append(
                         f"{col_id}: contains {formula_cells} formula-prefixed cell(s); sanitize on export"

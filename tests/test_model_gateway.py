@@ -9,9 +9,17 @@ import yaml
 
 from core import model_adapters
 from core.llm_router import BudgetExceededError, LLMRouter, ModelCallError
+from scripts.check_secrets import _scan_text
 
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs/models.yaml"
+
+
+def test_minimax_assignment_is_flagged_without_echoing_value():
+    marker = "x" * 24
+    findings = _scan_text(f"MINIMAX_API_KEY={marker}", "fixture")
+    assert len(findings) == 1 and marker not in findings[0]
+    assert not _scan_text("MINIMAX_API_KEY=your_minimax_api_key_here", "fixture")
 
 
 @pytest.fixture

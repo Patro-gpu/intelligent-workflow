@@ -13,7 +13,7 @@ from evals import run_ablation as evaluation
 
 
 def configure_test_keys(monkeypatch):
-    for provider in ("DEEPSEEK", "DOUBAO", "QWEN"):
+    for provider in ("DEEPSEEK", "DOUBAO", "MINIMAX", "QWEN"):
         monkeypatch.setenv(f"{provider}_API_KEY", "test_key")
     monkeypatch.setenv("MOCK_MODE", "true")
     monkeypatch.setenv("MAX_TASK_BUDGET_CNY", "1.0")
@@ -65,8 +65,13 @@ def test_live_in_flight_budget_cannot_be_spent_twice(tmp_path, monkeypatch):
     assert router.remaining_budget_cny == 0
 
 
-def test_live_ablation_calls_real_provider_adapter_and_labels_report(tmp_path, monkeypatch):
+@pytest.mark.parametrize("challenger,model,cost_ratio", [(None, "DOUBAO", 1.5), ("minimax", "MINIMAX", 2.1)])
+def test_live_ablation_calls_real_provider_adapter_and_labels_report(tmp_path, monkeypatch, challenger, model, cost_ratio):
     configure_test_keys(monkeypatch)
+    if challenger == "minimax":
+        # Credential preflight must also use the override, even without a fallback.
+        monkeypatch.setenv("DOUBAO_API_KEY", "")
+        monkeypatch.setenv("QWEN_API_KEY", "")
     calls = []
     case = json.loads((evaluation.FIXTURES_DIR / "manifest.json").read_text(encoding="utf-8"))["cases"][0]
     real_read = evaluation.Path.read_text
@@ -105,10 +110,10 @@ def test_live_ablation_calls_real_provider_adapter_and_labels_report(tmp_path, m
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for provider in ("DEEPSEEK", "DOUBAO", "QWEN"):
+            for provider in ("DEEPSEEK", "DOUBAO", "MINIMAX", "QWEN"):
                 monkeypatch.setenv(f"{provider}_MODEL", provider)
                 monkeypatch.setenv(f"{provider}_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
-            result = evaluation.run_ablation(scale="mvp", live=True, output_dir=tmp_path)
+            result = evaluation.run_ablation(scale="mvp", live=True, output_dir=tmp_path, challenger=challenger)
         finally:
             server.shutdown()
             thread.join()
@@ -119,14 +124,20 @@ def test_live_ablation_calls_real_provider_adapter_and_labels_report(tmp_path, m
         assert body["max_tokens"] > 0
         user = json.loads(body["messages"][-1]["content"])
         assert not {"allowed_verdicts", "generation_truth", "observable_evidence"}.intersection(user)
-    assert sorted(body["model"] for _, body in calls) == ["DEEPSEEK", "DEEPSEEK", "DEEPSEEK", "DOUBAO"]
+    assert sorted(body["model"] for _, body in calls) == ["DEEPSEEK", "DEEPSEEK", "DEEPSEEK", model]
     report = evaluation.Path(result["output_dir"]) / "ablation_results.csv"
     with report.open(encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 4 and all(r["mode"] == "live" for r in rows)
     assert rows[1]["predicted"] == "limited" and int(rows[1]["tool_calls"]) == 0
     assert float(rows[2]["cost_cny"]) == pytest.approx((16 * 0.002 + 12 * 0.008) / 1000)
-    assert float(rows[3]["cost_cny"]) == pytest.approx(float(rows[2]["cost_cny"]) * 1.5)
+    assert float(rows[3]["cost_cny"]) == pytest.approx(float(rows[2]["cost_cny"]) * cost_ratio)
+
+
+def test_challenger_override_requires_explicit_live_mode(capsys):
+    with pytest.raises(SystemExit) as exc:
+        evaluation.main(["--challenger", "minimax"])
+    assert exc.value.code == 2 and "--challenger requires --live" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("limit", [float("nan"), float("inf"), -1])
