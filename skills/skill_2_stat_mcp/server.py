@@ -50,9 +50,13 @@ def build_mcp_server(engine: Optional[StatAuditEngine] = None, *, run_id: str = 
     mcp = ScopedStatServer(run_id)
 
     @mcp.tool()
-    def inspect_data(dataset_id: str, run_id: str = "default_run", claim_id: str = "claim_01") -> Dict[str, Any]:
+    def inspect_data(dataset_id: str, run_id: str = "default_run", claim_id: str = "claim_01",
+                     target_col_id: Optional[str] = None, factor_col_id: Optional[str] = None,
+                     stratify_col_id: Optional[str] = None) -> Dict[str, Any]:
         """Inspect a registered dataset by dataset_id using safe col_id mappings."""
-        return active_engine.inspect_data(dataset_id, run_id=run_id, claim_id=claim_id).model_dump(mode="json")
+        return active_engine.inspect_data(dataset_id, run_id=run_id, claim_id=claim_id,
+                                          target_col_id=target_col_id, factor_col_id=factor_col_id,
+                                          stratify_col_id=stratify_col_id).model_dump(mode="json")
 
     @mcp.tool()
     def aggregate(

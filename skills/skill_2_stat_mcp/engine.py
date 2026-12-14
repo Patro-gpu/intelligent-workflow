@@ -23,6 +23,7 @@ import pandas as pd
 from scipy import stats
 from scipy.stats.mstats import winsorize
 
+from skills.skill_2_stat_mcp.distribution import distribution
 from core.schema import (
     EvidenceRecord,
     canonical_json,
@@ -235,11 +236,33 @@ class StatAuditEngine:
         self,
         dataset_id: str,
         *,
+        target_col_id: Optional[str] = None,
+        factor_col_id: Optional[str] = None,
+        stratify_col_id: Optional[str] = None,
         run_id: str = "default_run",
         claim_id: str = "claim_01",
     ) -> EvidenceRecord:
         profile = self.registry.get_profile(dataset_id)
         df = self.registry.get_dataframe(dataset_id)
+        if stratify_col_id is not None and factor_col_id is None:
+            raise ValueError("Missing factor")
+        if factor_col_id is not None and target_col_id is None:
+            raise ValueError("Missing target")
+        if target_col_id is not None:
+            self._validate_col(dataset_id, target_col_id)
+            if factor_col_id is not None:
+                self._validate_col(dataset_id, factor_col_id)
+            params = dict(dataset_id=dataset_id, target_col_id=target_col_id, factor_col_id=factor_col_id)
+            if stratify_col_id is not None:
+                self._validate_col(dataset_id, stratify_col_id)
+                params["stratify_col_id"] = stratify_col_id
+            stats_view = distribution(df, target_col_id, factor_col_id, stratify_col_id)
+            return self._record_evidence(
+                run_id=run_id, claim_id=claim_id, dataset_hash=profile.dataset_hash,
+                tool_id="inspect_data", parameters=params,
+                estimand="numeric_distribution", scope_id="global",
+                sample_size=stats_view["valid"], result=stats_view,
+                limitations=["Numeric complete cases only; association is not causation."])
         summary = compute_column_summaries(df, profile)
         result = {
             "dataset_id": profile.dataset_id,

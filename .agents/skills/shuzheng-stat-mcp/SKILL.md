@@ -57,3 +57,13 @@ python -m skills.skill_2_stat_mcp.server
 
 - **正向分层复算**：`case_03_promo_confounding.csv` 按 `col_03` 分层后总体 `diff=48.0`、两层 `strata.diff=0.0`，生成唯一 `ev_...`。
 - **异常与拦截**：`case_04_outlier_sensitivity.csv` 5% 缩尾后 `relative_change_ratio > 0.5`；传入未登记列名 `--target-col col_99` 抛出 `SecurityError` 并返回非零退出码。
+
+## 宿主按需取证
+
+在宿主已能读表、只需补充统计核验时，可用 `python -m workflows.probe --data workspace/inputs/demo.xlsx --sheet Sheet1` 获取安全列 ID 与快照哈希。自行决定是否继续。若需复核，再附加 `--plan` 传入如下 JSON，替换为真实哈希及列 ID。
+
+```json
+{"dataset_hash":"<上一步返回的哈希>","requests":[{"tool":"inspect_data","args":{"target_col_id":"col_05","factor_col_id":"col_04","stratify_col_id":"col_01"}}]}
+```
+
+只选目标列即可检查分布。指定因子后提供相关与两组统计；再加分层列，用共同完整数值样本的全局中位数切分，等号归低组。每次限八项请求，重复参数会去重。回执不含裁决，不能据相关关系推断因果。完整审计继续走 workflows.cli。
