@@ -96,7 +96,7 @@ def message():
     return """请帮忙测数证 Audit。解压后先看 00_先读我.txt，只用对应版本。请先完成 L1 的两轮，各开一个无记忆对话。只传本关 Excel 和当轮 TXT。没有 REQUEST 就不要给回执。把首次两份回答、实际模型和档位发回，再按 L2 到 L7 顺序逐关测，每关单独交回。额度不够可以暂停，不需要密钥。"""
 
 
-def evaluate(key, packets):
+def evaluate(key, packets, *, roles=ROLES):
     key = build_key(key)
     grouped = {s: [] for s in stages()}
     for packet in packets:
@@ -107,11 +107,11 @@ def evaluate(key, packets):
         if packet["block"] != block or any(item["id"] not in ids for item in packet["answers"]):
             raise ValueError("Answer outside assigned stage")
         grouped[stage].append(packet)
-    result = score(key, packets)
+    result = score(key, packets, roles=roles)
     result["stages"] = {}
     for level, (_, _, ids, _) in stages().items():
         subset = dict(key, cases={k:key["cases"][k] for k in ids})
-        result["stages"][level] = score(subset, grouped[level])["summary"]
+        result["stages"][level] = score(subset, grouped[level], roles=roles)["summary"]
     return result
 
 

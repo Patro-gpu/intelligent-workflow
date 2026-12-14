@@ -120,12 +120,12 @@ def package():
     print(batch,len(cases),len(bank))
 
 
-def score(key, packets):
+def score(key, packets, *, roles=ROLES):
     rows = {}
     sessions = []
     for p in packets:
         role, arm, block, mode = (p[k] for k in ("role","arm","block","mode"))
-        if (p["batch"]!=key["batch"] or role not in ROLES or arm not in ("A","B")
+        if (p["batch"]!=key["batch"] or role not in roles or arm not in ("A","B")
                 or block not in BLOCKS or mode not in ("none","local","relay","failed")
                 or (arm=="A" and mode!="none")):
             raise ValueError("Invalid batch or mode")
@@ -148,7 +148,7 @@ def score(key, packets):
             dest[ident] = dict(answer=item["answer"], reason=item["reason"], used=used, mode=mode)
     summary = {}
     truth = {k:v["reference"] for k,v in key["cases"].items()}
-    for role in ROLES:
+    for role in roles:
         a,b = [rows.get(role+"-"+arm,{}) for arm in "AB"]
         common = sorted(a.keys() & b.keys())
         for arm, group in zip("AB",(a,b)):

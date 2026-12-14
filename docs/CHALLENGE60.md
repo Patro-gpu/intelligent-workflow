@@ -46,3 +46,11 @@ python -m evals.challenge60 build
 每关每人两轮，按包内 1、2 顺序，各开一次无共享记忆会话。L1、L3 使用同一房产文件，L2、L4 使用同一租车文件，题目不重复。先确认 L1 能正常读表与返回两份 JSON，再逐关继续。每关完成即可回传，不按成绩决定是否继续，也不要在两轮间公布答案。
 
 将参与者原始 JSON 对象存入 workspace/inputs/progressive_returns/，每次作答独立命名。执行 `python -m evals.progressive score`，分关与累计成绩在 workspace/outputs/challenge60/progressive/scores.json。只计同题已配对结果，按阶段查看缺测清单。客户端、设置、取证请求和故障记录请另外保存。
+
+## 通用包
+
+运行 `python -m evals.open_pilot build`，从七关版生成 Audit-Universal-L1-L7.zip。其他能读取 Excel 的客户端均可使用，参与者只需读包内说明。每人每种配置给一个唯一匿名编号，同一配置跨关沿用。编号末位奇数先 A，偶数先 B。已完成专用版的同款模型、同一参与者无需重复参加。
+
+组织者在 workspace/inputs/open_returns/ 下按编号建目录，例如 TEST0001。每个目录存该配置的回传 JSON，另建 info.json，示例为 `{"platform":"Web","model":"界面型号","setting":"标准","order":"AB"}`。没有型号就填“自动”或“未知”。实际顺序和系统自动切换须据实记录。核对编号冲突后再存放，不覆盖既有文件。
+
+运行 `python -m evals.open_pilot score`。结果在 workspace/outputs/challenge60/progressive/open_scores.json，按编号、阶段和轮次隔离。检查 check_model 标记和会话设置后再做型号汇总。未注明实际型号的自动路由单独统计。只有同一配置下的同题两轮才能组成一对。专用包仍沿用 progressive 的评分入口。
