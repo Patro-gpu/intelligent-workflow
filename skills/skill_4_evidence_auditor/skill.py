@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import ValidationError
 
+from decimal import Decimal
+from core.claim_semantics import comparison, period_pair
 from core.schema import (
     AuditVerdict,
     BlindedJudgeInput,
@@ -91,20 +93,28 @@ def _admissible_records(state: WorkflowState) -> List[EvidenceRecord]:
     ]
 
 
-def _growth_rate(profile: Optional[DatasetProfile], records: List[EvidenceRecord]) -> Optional[float]:
-    """Match the named base/current revenue columns, regardless of column or request order."""
-    if profile is None:
+def _period_change(profile: DatasetProfile, records: List[EvidenceRecord], points: bool):
+    pair = period_pair(profile, points)
+    if not pair or (points and profile.row_count != 1):
         return None
-    names = {c.col_id: c.sanitized_name for c in profile.columns}
-    sums = {
-        names.get(ev.result.get("target_col_id")): ev.result["value"]
-        for ev in records if ev.tool_id == "aggregate" and ev.scope_id == "global"
-        and ev.result.get("metric") == "sum" and ev.result.get("value") is not None
-    }
-    base, current = sums.get("base_revenue_wan"), sums.get("current_revenue_wan")
-    if base is None or base == 0 or current is None:
+    if any(w.startswith(tuple(k + ":" for k in pair)) for w in profile.quality_warnings):
         return None
-    return (current - base) / base * 100
+    sums = {}
+    for ev in records:
+        key = ev.result.get("target_col_id")
+        if ev.tool_id != "aggregate" or ev.scope_id != "global" or key not in pair:
+            continue
+        if ev.result.get("metric") != "sum" or ev.result.get("value") is None:
+            continue
+        if key in sums or ev.sample_size != profile.row_count:
+            return None
+        sums[key] = Decimal(str(ev.result["value"]))
+    if len(sums) != 2 or not all(x.is_finite() for x in sums.values()):
+        return None
+    base, current = (sums[k] for k in pair)
+    if points:
+        return current - base if 0 <= min(base, current) <= max(base, current) <= 100 else None
+    return (current - base) * 100 / base if base > 0 else None
 
 
 def _matches_group_estimand(claim: ClaimSpec, ev: EvidenceRecord, profile: DatasetProfile) -> bool:
@@ -175,7 +185,17 @@ def evaluate_evidence_rules(
     material_limitation = next_state.material_limitation
     subgroup_coverage = False
     percent_growth = claim_spec.metric.endswith("growth_rate") or claim_spec.unit == "percent"
-    growth = _growth_rate(profile, admissible) if percent_growth else None
+    rule = comparison(claim_spec.raw_text)
+    percent_growth |= claim_spec.unit == "percentage_points" or rule is not None
+    growth = None
+    if percent_growth and profile:
+        if (not rule or claim_spec.target_value != float(rule.target)
+                or claim_spec.unit != ("percentage_points" if rule.points else "percent")
+                or claim_spec.metric not in ({"conversion_rate_change"} if rule.points
+                                             else {"growth_rate", "revenue_growth_rate"})):
+            next_state.critical_gap = True
+        else:
+            growth = _period_change(profile, admissible, rule.points)
     known_columns = {c.col_id: c.sanitized_name for c in profile.columns} if profile else {}
     requires_strata = claim_spec.claim_type in (ClaimType.CAUSAL, ClaimType.UNIVERSAL)
 
@@ -248,9 +268,14 @@ def evaluate_evidence_rules(
             if ev.scope_id != claim_spec.scope_id or claim_spec.time_window:
                 continue
             if percent_growth:
-                observed = res.get("growth_rate_pct")
-                if observed is None and claim_spec.metric in {"growth_rate", "revenue_growth_rate"}:
-                    observed = growth
+                observed = growth if profile else res.get("growth_rate_pct")
+                if rule and observed is not None:
+                    if rule.matches(Decimal(str(observed))):
+                        core_supported = True
+                    else:
+                        decisive_refutation = True
+                        magnitude_supported = False
+                    continue
             elif claim_spec.claim_type in (ClaimType.DESCRIPTIVE, ClaimType.MAGNITUDE) and not claim_spec.metric.endswith("_diff"):
                 col_id = res.get("target_col_id")
                 if profile and claim_spec.metric not in {

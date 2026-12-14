@@ -21,6 +21,7 @@ import math
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 import uuid
 
+from core.claim_semantics import HostPlan, bind_claim
 from core.llm_router import BudgetExceededError, LLMRouter, ModelCallError
 from core.schema import (
     canonical_json,
@@ -51,6 +52,7 @@ from skills.skill_3_claim_planner.skill import (
     evaluate_cross_review_deltas,
     freeze_claim,
     load_prompt_template,
+    build_primary_checks, build_challenge_checks,
     run_blind_review,
 )
 from skills.skill_4_evidence_auditor.skill import (
@@ -269,6 +271,7 @@ class AuditWorkflowRunner:
         data_path: str | Path,
         raw_claim: str,
         claim_spec: Optional[ClaimSpec] = None,
+        host_plan: Optional[HostPlan] = None,
         context_notes: str = "",
         sheet_name: Optional[str] = None,
         run_id: Optional[str] = None,
@@ -278,6 +281,10 @@ class AuditWorkflowRunner:
         initial_conflict_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """运行完整 6 阶段有界状态机，返回 `state`, `verdict`, `report_markdown`, `trace`, `output_dir`。"""
+        if host_plan is not None:
+            if not self.router.mock_mode or self.final_judge_enabled or claim_spec or initial_conflict_override:
+                raise ValueError("Host mode requires local checks only")
+            host_plan = HostPlan.model_validate(host_plan)
         assigned_run_id = run_id or f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         validate_run_id(assigned_run_id)
         if initial_conflict_override and (
@@ -335,10 +342,24 @@ class AuditWorkflowRunner:
         trace.append({"stage": "INIT", "claim_id": frozen_claim.claim_id, "dataset_id": profile.dataset_id})
 
         # ------------------------------------------------------------------
+        bound = bind_claim(frozen_claim, profile, self.registry, host_plan)
+        if bound is None:
+            state.critical_gap = True
+            state.stop_reason = "UNBOUND_CLAIM"
+            trace.append({"stage": "BIND", "event": state.stop_reason})
+            return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
+        frozen_claim, profile, binding = bound
+        if binding:
+            trace.append({"stage": "BIND", "mode": "host" if host_plan else "auto", **binding})
+
         # Stage 2: BLIND_REVIEW (Round 1)
         # ------------------------------------------------------------------
         try:
-            if self._blind_review_fn is not None:
+            if host_plan:
+                p_out = build_primary_checks(frozen_claim, profile)
+                c_out = build_challenge_checks(frozen_claim, profile)
+                diversity_lost = False
+            elif self._blind_review_fn is not None:
                 p_out, c_out, diversity_lost = self._blind_review_fn(frozen_claim, profile, self.router)
             else:
                 p_out, c_out, diversity_lost = run_blind_review(frozen_claim, profile, router=self.router)
@@ -375,7 +396,7 @@ class AuditWorkflowRunner:
             state.pending_tests.extend(tasks)
             trace.append(
                 {
-                    "stage": "BLIND_REVIEW",
+                    "stage": "HOST_CHECKS" if host_plan else "BLIND_REVIEW",
                     "primary_position": p_out.position.value,
                     "challenger_position": c_out.position.value,
                     "model_diversity_lost": diversity_lost,
@@ -385,7 +406,7 @@ class AuditWorkflowRunner:
         except (BudgetExceededError, ModelCallError) as exc:
             state.critical_gap = True
             state.stop_reason = "BUDGET_EXCEEDED" if isinstance(exc, BudgetExceededError) else "MODEL_UNAVAILABLE"
-            trace.append({"stage": "BLIND_REVIEW", "event": state.stop_reason.lower()})
+            trace.append({"stage": "HOST_CHECKS" if host_plan else "BLIND_REVIEW", "event": state.stop_reason.lower()})
             return self._finalize(frozen_claim, state, trace, persist_outputs=persist_outputs, export_docx=export_docx)
 
         client = StatMCPClient(
