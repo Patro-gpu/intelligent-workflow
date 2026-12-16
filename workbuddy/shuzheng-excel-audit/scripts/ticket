@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+umask 077
+export MOCK_MODE=true PYTHONNOUSERSITE=1
+unset PYTHONPATH PYTHONHOME
+[ "$#" -eq 1 ] || exit 2
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$(cat "$here/repository")"
+exec "$(cat "$here/python")" -I -c 'import os,sys;sys.path.insert(0,os.getcwd());from workflows.blind_probe import main;main()' --ticket "$1"

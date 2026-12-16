@@ -14,6 +14,7 @@ r"""Skill 2: 白名单受控统计引擎（`skill_2_stat_mcp.engine`）。
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -67,6 +68,7 @@ def _compute_group_diff(
     treated: np.ndarray,
     control: np.ndarray,
     metric: str,
+    *, mean_details: bool = False,
 ) -> Dict[str, Any]:
     if len(treated) == 0 or len(control) == 0:
         return {
@@ -108,7 +110,14 @@ def _compute_group_diff(
             ci_low = _safe_float(diff - margin)
             ci_high = _safe_float(diff + margin)
 
+    detail = {}
+    if mean_details and metric == "mean" and all(map(math.isfinite, (t_stat, c_stat, diff))):
+        ratio = t_stat / c_stat if c_stat else None
+        detail = dict(treated_mean=t_stat, control_mean=c_stat, treated_minus_control=diff,
+                      treated_over_control=ratio if ratio is not None and math.isfinite(ratio) else None)
+
     return {
+        **detail,
         "treated_n": int(len(treated)),
         "control_n": int(len(control)),
         "treated_stat": _safe_float(t_stat),
@@ -151,7 +160,9 @@ class StatAuditEngine:
         *,
         registry: Optional[DatasetRegistry] = None,
         output_root: str | Path = REPO_ROOT / "workspace/outputs",
+        mean_details: bool = False,
     ) -> None:
+        self.mean_details = mean_details
         self.registry = registry or build_default_registry()
         self.output_root = sandbox_root(output_root)
         self._ledgers: Dict[str, Dict[str, EvidenceRecord]] = {}
@@ -386,7 +397,8 @@ class StatAuditEngine:
 
         df = self.registry.get_dataframe(dataset_id)
         treated, control, t_label, c_label = _split_binary_groups(df, target_col_id, group_col_id)
-        overall = _compute_group_diff(treated, control, metric)
+        detailed = self.mean_details and metric == "mean"
+        overall = _compute_group_diff(treated, control, metric, mean_details=detailed)
         result: Dict[str, Any] = {
             "target_col_id": target_col_id,
             "group_col_id": group_col_id,
@@ -402,10 +414,20 @@ class StatAuditEngine:
             for sval, sub_df in df.groupby(stratify_col_id, sort=True, dropna=True):
                 sub_t = _finite_numeric(sub_df.loc[sub_df[group_col_id] == t_label, target_col_id])
                 sub_c = _finite_numeric(sub_df.loc[sub_df[group_col_id] == c_label, target_col_id])
-                sub_stats = _compute_group_diff(sub_t, sub_c, metric)
+                sub_stats = _compute_group_diff(sub_t, sub_c, metric, mean_details=detailed)
                 strata_results.append({"stratum": str(sval), **sub_stats})
             result["stratify_col_id"] = stratify_col_id
             result["strata"] = strata_results
+            if detailed:
+                # Never silently drop a missing stratum or one side of a comparison.
+                complete = (bool(strata_results) and not df[stratify_col_id].isna().any()
+                            and all("treated_minus_control" in row for row in strata_results))
+                result["equal_weight_treated_minus_control"] = (
+                    math.fsum(row["treated_minus_control"] / len(strata_results)
+                              for row in strata_results) if complete else None
+                )
+                if not complete:
+                    limitations.append("Incomplete strata: equal-weight difference unavailable")
 
         params = {
             "dataset_id": dataset_id,
@@ -414,6 +436,9 @@ class StatAuditEngine:
             "metric": metric,
             "stratify_col_id": stratify_col_id,
         }
+        if detailed:
+            params["mean_details"] = True
+            result["excluded_rows"] = len(df) - len(treated) - len(control)
         return self._record_evidence(
             run_id=run_id,
             claim_id=claim_id,

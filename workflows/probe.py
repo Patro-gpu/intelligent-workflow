@@ -27,7 +27,7 @@ class Plan(StrictModel):
     requests: list[Probe] = Field(min_length=1, max_length=8)
 
 
-async def execute(profile, path, sheet, plan: Plan):
+async def execute(profile, path, sheet, plan: Plan, *, scoped_means=False):
     if plan.dataset_hash != profile.dataset_hash:
         raise ValueError("Dataset changed")
     ids = {c.col_id for c in profile.columns}
@@ -53,8 +53,10 @@ async def execute(profile, path, sheet, plan: Plan):
     root = sandbox_root(REPO_ROOT / "workspace/outputs" / run)
     root.mkdir(parents=True, exist_ok=False)
     receipts = []
+    options = (dict(allowed_roots=[Path(path).parent], output_root=root.parent, mean_details=True)
+               if scoped_means else {})
     async with StatMCPClient(data_path=path, sheet_name=sheet, dataset_id=profile.dataset_id,
-                             dataset_hash=profile.dataset_hash, run_id=run) as client:
+                             dataset_hash=profile.dataset_hash, run_id=run, **options) as client:
         await client.list_tools()
         for tool, args in requests:
             raw = await client.call_tool(tool, dict(args, dataset_id=profile.dataset_id, claim_id=run))

@@ -49,10 +49,13 @@ class StatMCPClient:
         run_id: str = "default_run",
         output_root: str | Path | None = None,
         allowed_roots: Sequence[str | Path] | None = None,
+        mean_details: bool = False,
     ) -> None:
         config_path = Path(config_path).absolute()
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))["servers"]["stat_mcp"]
         args = ["-m", "skills.skill_2_stat_mcp.server", "--config", str(config_path), f"--run-id={run_id}"]
+        if mean_details:
+            args.append("--mean-details")
         if data_path is not None:
             args.extend(["--data", str(Path(data_path).absolute())])
         if dataset_id is not None:
