@@ -86,8 +86,8 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- |
 | **钟国铭** | 项目负责人 / 核心主开发 & 系统总集成 | **Skill 1**（`shuzheng-data-profiler`） | 只读 CSV/XLSX 体检、`col_01..` 表头物理隔离、缺失/极值扫描（完全离线） | `shuzheng-inspect inspect` / `python -m skills.skill_1_data_profiler.cli inspect` |
 | **刘大恺** | 辅助开发 / MCP 与 OpenClaw 共建 | **Skill 2**（`shuzheng-stat-mcp`） | 5 个白名单确定性统计工具 + 标准 `stdio` MCP Server（完全离线） | `shuzheng-verify verify` / `python -m skills.skill_2_stat_mcp.cli verify` |
-| **`[成员C（待加入）]`** | Skill 3 主理人 / 提示词与案例扩充 | **Skill 3**（`shuzheng-claim-planner`） | 单表 + 一句中文结论输出命题冻结、反方质疑清单与核验计划（离线 Mock 可跑） | `shuzheng-challenge challenge` / `python -m skills.skill_3_claim_planner.cli challenge` |
-| **`[成员D（待加入）]`** | Skill 4 主理人 / 专职测试、消融评测与安全 QA | **Skill 4**（`shuzheng-evidence-auditor`） | 独立接收轻量 JSON/CSV 证据清单或状态包，输出确定性裁决与 MD/Word 报告（完全离线） | `shuzheng-report report` / `python -m skills.skill_4_evidence_auditor.cli report` |
+| **苏二磊** | 原生模型测试、消耗积分与运行时长汇总（兼 Skill 3） | **Skill 3**（`shuzheng-claim-planner`） | 单表 + 一句中文结论输出命题冻结、反方质疑清单与核验计划（离线 Mock 可跑） | `shuzheng-challenge challenge` / `python -m skills.skill_3_claim_planner.cli challenge` |
+| **李蟠芃** | 原生模型测试、消耗积分与运行时长汇总（兼 Skill 4） | **Skill 4**（`shuzheng-evidence-auditor`） | 独立接收轻量 JSON/CSV 证据清单或状态包，输出确定性裁决与 MD/Word 报告（完全离线） | `shuzheng-report report` / `python -m skills.skill_4_evidence_auditor.cli report` |
 
 ---
 
