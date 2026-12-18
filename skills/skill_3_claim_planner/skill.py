@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import ValidationError
 
+from core.claim_semantics import comparison
 from core.llm_router import LLMRouter, ModelCallError
 from core.security import resolve_safe_path
 from core.schema import (
@@ -64,6 +65,9 @@ def load_prompt_template(name: str) -> str:
 
 
 def _extract_numeric_target(text: str) -> Tuple[Optional[float], Optional[str]]:
+    rule = comparison(text)
+    if rule:
+        return float(rule.target), "percentage_points" if rule.points else "percent"
     match = _NUMBER_RE.search(text)
     if not match:
         return None, None
@@ -103,6 +107,8 @@ def _infer_claim_type(text: str, target_value: Optional[float], direction: Optio
 
 
 def _infer_metric_name(text: str, unit: Optional[str]) -> str:
+    if unit == "percentage_points":
+        return "conversion_rate_change"
     if "增长率" in text or unit == "percent":
         return "growth_rate"
     if "营收" in text or "收入" in text:
@@ -263,7 +269,7 @@ def _pick_metric_and_group_cols(
     return target_col_id, primary_group_id, stratify_candidates
 
 
-def _build_mock_primary_review(claim: ClaimSpec, profile: DatasetProfile) -> BlindReviewOutput:
+def build_primary_checks(claim: ClaimSpec, profile: DatasetProfile) -> BlindReviewOutput:
     target_col, group_col, _ = _pick_metric_and_group_cols(profile)
     issues: List[IssueItem] = []
 
@@ -332,7 +338,7 @@ def _build_mock_primary_review(claim: ClaimSpec, profile: DatasetProfile) -> Bli
     )
 
 
-def _build_mock_challenger_review(claim: ClaimSpec, profile: DatasetProfile) -> BlindReviewOutput:
+def build_challenge_checks(claim: ClaimSpec, profile: DatasetProfile) -> BlindReviewOutput:
     target_col, group_col, stratify_cols = _pick_metric_and_group_cols(profile)
     issues: List[IssueItem] = []
 
@@ -449,7 +455,7 @@ def run_reviewer(
     role: str, claim: ClaimSpec, profile: DatasetProfile, router: LLMRouter,
 ) -> BlindReviewOutput:
     """Run one independent review using only the frozen claim and safe profile."""
-    builders = {"primary_reviewer": _build_mock_primary_review, "challenger": _build_mock_challenger_review}
+    builders = {"primary_reviewer": build_primary_checks, "challenger": build_challenge_checks}
     if role not in builders:
         raise ValueError("Unsupported reviewer")
     # Never send arbitrary source headings to a model. Preserve recognized metric semantics

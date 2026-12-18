@@ -53,3 +53,7 @@ python -m skills.skill_3_claim_planner.cli challenge --data data/fixtures/case_0
 
 - **正向规划**：`case_03_promo_confounding.csv` 识别 `claim_type="causal"`，规划 `group_compare`（总体 + 按 `col_03` 分层）与 `sensitivity_check`（`winsorize_5pct`）。
 - **缺口识别**：`case_05_missing_confounder.csv` 配合 `--context` 自动标记 `issue_type="missing_field"` 且 `status="unresolvable"`，防止下游误判 `verified`。
+
+## 宿主模型协作（V3 试验接口）
+
+宿主可在本地读取 /inspect 的 profile，提出列绑定。只把数据集哈希、原句和列 ID 作为 JSON 传给主工作流的 `audit --host-plan`。跨期比较使用 `base_col_id`、`current_col_id`，二组平均订单量比较使用 `group_col_id`、`target_col_id`。不得提交裁决、工具或证据。使用 `--json-verdict` 获取本地核验结果。独立 /challenge 仍只做规划。详见仓库 docs/V3_HANDOFF.md。

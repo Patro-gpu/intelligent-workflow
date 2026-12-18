@@ -14,6 +14,7 @@ r"""Skill 2: 白名单受控统计引擎（`skill_2_stat_mcp.engine`）。
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -23,6 +24,7 @@ import pandas as pd
 from scipy import stats
 from scipy.stats.mstats import winsorize
 
+from skills.skill_2_stat_mcp.distribution import distribution
 from core.schema import (
     EvidenceRecord,
     canonical_json,
@@ -66,6 +68,7 @@ def _compute_group_diff(
     treated: np.ndarray,
     control: np.ndarray,
     metric: str,
+    *, mean_details: bool = False,
 ) -> Dict[str, Any]:
     if len(treated) == 0 or len(control) == 0:
         return {
@@ -107,7 +110,14 @@ def _compute_group_diff(
             ci_low = _safe_float(diff - margin)
             ci_high = _safe_float(diff + margin)
 
+    detail = {}
+    if mean_details and metric == "mean" and all(map(math.isfinite, (t_stat, c_stat, diff))):
+        ratio = t_stat / c_stat if c_stat else None
+        detail = dict(treated_mean=t_stat, control_mean=c_stat, treated_minus_control=diff,
+                      treated_over_control=ratio if ratio is not None and math.isfinite(ratio) else None)
+
     return {
+        **detail,
         "treated_n": int(len(treated)),
         "control_n": int(len(control)),
         "treated_stat": _safe_float(t_stat),
@@ -150,7 +160,9 @@ class StatAuditEngine:
         *,
         registry: Optional[DatasetRegistry] = None,
         output_root: str | Path = REPO_ROOT / "workspace/outputs",
+        mean_details: bool = False,
     ) -> None:
+        self.mean_details = mean_details
         self.registry = registry or build_default_registry()
         self.output_root = sandbox_root(output_root)
         self._ledgers: Dict[str, Dict[str, EvidenceRecord]] = {}
@@ -235,11 +247,33 @@ class StatAuditEngine:
         self,
         dataset_id: str,
         *,
+        target_col_id: Optional[str] = None,
+        factor_col_id: Optional[str] = None,
+        stratify_col_id: Optional[str] = None,
         run_id: str = "default_run",
         claim_id: str = "claim_01",
     ) -> EvidenceRecord:
         profile = self.registry.get_profile(dataset_id)
         df = self.registry.get_dataframe(dataset_id)
+        if stratify_col_id is not None and factor_col_id is None:
+            raise ValueError("Missing factor")
+        if factor_col_id is not None and target_col_id is None:
+            raise ValueError("Missing target")
+        if target_col_id is not None:
+            self._validate_col(dataset_id, target_col_id)
+            if factor_col_id is not None:
+                self._validate_col(dataset_id, factor_col_id)
+            params = dict(dataset_id=dataset_id, target_col_id=target_col_id, factor_col_id=factor_col_id)
+            if stratify_col_id is not None:
+                self._validate_col(dataset_id, stratify_col_id)
+                params["stratify_col_id"] = stratify_col_id
+            stats_view = distribution(df, target_col_id, factor_col_id, stratify_col_id)
+            return self._record_evidence(
+                run_id=run_id, claim_id=claim_id, dataset_hash=profile.dataset_hash,
+                tool_id="inspect_data", parameters=params,
+                estimand="numeric_distribution", scope_id="global",
+                sample_size=stats_view["valid"], result=stats_view,
+                limitations=["Numeric complete cases only; association is not causation."])
         summary = compute_column_summaries(df, profile)
         result = {
             "dataset_id": profile.dataset_id,
@@ -291,25 +325,41 @@ class StatAuditEngine:
                     isinstance(expected_val, float) and not np.isfinite(expected_val)
                 ):
                     raise ValueError("Filter values must be finite JSON scalars")
-                df = df[df[col_id] == expected_val]
+                series_col = df[col_id]
+                if isinstance(expected_val, str) and pd.api.types.is_datetime64_any_dtype(series_col):
+                    mask = series_col.dt.strftime("%Y-%m-%d") == expected_val
+                else:
+                    mask = series_col == expected_val
+                    if (isinstance(expected_val, str) and not mask.any()
+                            and series_col.dropna().map(lambda v: hasattr(v, "strftime")).any()):
+                        mask = series_col.map(
+                            lambda v: v.strftime("%Y-%m-%d") if hasattr(v, "strftime") else v
+                        ) == expected_val
+                df = df[mask]
                 applied_filters[col_id] = expected_val
 
         series = df[target_col_id]
+        raw_value: Optional[float] = None
         value: Optional[float]
         if metric == "count":
-            value = float(series.dropna().shape[0])
+            raw_value = float(series.dropna().shape[0])
+            value = raw_value
         else:
             arr = _finite_numeric(series)
             if len(arr) == 0:
                 value = None
             elif metric == "mean":
-                value = _safe_float(np.mean(arr))
+                raw_value = float(np.mean(arr))
+                value = _safe_float(raw_value)
             elif metric == "median":
-                value = _safe_float(np.median(arr))
+                raw_value = float(np.median(arr))
+                value = _safe_float(raw_value)
             elif metric == "sum":
-                value = _safe_float(np.sum(arr))
+                raw_value = float(math.fsum(arr.tolist()))
+                value = _safe_float(raw_value)
             elif metric == "rate":
-                value = _safe_float(np.mean(arr > 0))
+                raw_value = float(np.mean(arr > 0))
+                value = _safe_float(raw_value)
             else:
                 value = None
 
@@ -319,6 +369,16 @@ class StatAuditEngine:
             "metric": metric,
             "filters": applied_filters or None,
         }
+        result_payload: Dict[str, Any] = {
+            "target_col_id": target_col_id,
+            "metric": metric,
+            "value": value,
+            "row_count": int(len(df)),
+        }
+        if self.mean_details:
+            params["mean_details"] = True
+            result_payload["exact_value"] = raw_value if (raw_value is not None and math.isfinite(raw_value)) else None
+            result_payload["filters"] = applied_filters
         return self._record_evidence(
             run_id=run_id,
             claim_id=claim_id,
@@ -328,12 +388,7 @@ class StatAuditEngine:
             estimand=f"{metric}({target_col_id})",
             scope_id="filtered" if applied_filters else "global",
             sample_size=int(len(df)),
-            result={
-                "target_col_id": target_col_id,
-                "metric": metric,
-                "value": value,
-                "row_count": int(len(df)),
-            },
+            result=result_payload,
         )
 
     # ------------------------------------------------------------------
@@ -363,7 +418,8 @@ class StatAuditEngine:
 
         df = self.registry.get_dataframe(dataset_id)
         treated, control, t_label, c_label = _split_binary_groups(df, target_col_id, group_col_id)
-        overall = _compute_group_diff(treated, control, metric)
+        detailed = self.mean_details and metric == "mean"
+        overall = _compute_group_diff(treated, control, metric, mean_details=detailed)
         result: Dict[str, Any] = {
             "target_col_id": target_col_id,
             "group_col_id": group_col_id,
@@ -379,10 +435,20 @@ class StatAuditEngine:
             for sval, sub_df in df.groupby(stratify_col_id, sort=True, dropna=True):
                 sub_t = _finite_numeric(sub_df.loc[sub_df[group_col_id] == t_label, target_col_id])
                 sub_c = _finite_numeric(sub_df.loc[sub_df[group_col_id] == c_label, target_col_id])
-                sub_stats = _compute_group_diff(sub_t, sub_c, metric)
+                sub_stats = _compute_group_diff(sub_t, sub_c, metric, mean_details=detailed)
                 strata_results.append({"stratum": str(sval), **sub_stats})
             result["stratify_col_id"] = stratify_col_id
             result["strata"] = strata_results
+            if detailed:
+                # Never silently drop a missing stratum or one side of a comparison.
+                complete = (bool(strata_results) and not df[stratify_col_id].isna().any()
+                            and all("treated_minus_control" in row for row in strata_results))
+                result["equal_weight_treated_minus_control"] = (
+                    math.fsum(row["treated_minus_control"] / len(strata_results)
+                              for row in strata_results) if complete else None
+                )
+                if not complete:
+                    limitations.append("Incomplete strata: equal-weight difference unavailable")
 
         params = {
             "dataset_id": dataset_id,
@@ -391,6 +457,9 @@ class StatAuditEngine:
             "metric": metric,
             "stratify_col_id": stratify_col_id,
         }
+        if detailed:
+            params["mean_details"] = True
+            result["excluded_rows"] = len(df) - len(treated) - len(control)
         return self._record_evidence(
             run_id=run_id,
             claim_id=claim_id,

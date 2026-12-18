@@ -50,9 +50,13 @@ def build_mcp_server(engine: Optional[StatAuditEngine] = None, *, run_id: str = 
     mcp = ScopedStatServer(run_id)
 
     @mcp.tool()
-    def inspect_data(dataset_id: str, run_id: str = "default_run", claim_id: str = "claim_01") -> Dict[str, Any]:
+    def inspect_data(dataset_id: str, run_id: str = "default_run", claim_id: str = "claim_01",
+                     target_col_id: Optional[str] = None, factor_col_id: Optional[str] = None,
+                     stratify_col_id: Optional[str] = None) -> Dict[str, Any]:
         """Inspect a registered dataset by dataset_id using safe col_id mappings."""
-        return active_engine.inspect_data(dataset_id, run_id=run_id, claim_id=claim_id).model_dump(mode="json")
+        return active_engine.inspect_data(dataset_id, run_id=run_id, claim_id=claim_id,
+                                          target_col_id=target_col_id, factor_col_id=factor_col_id,
+                                          stratify_col_id=stratify_col_id).model_dump(mode="json")
 
     @mcp.tool()
     def aggregate(
@@ -131,6 +135,7 @@ def main() -> None:  # pragma: no cover
     parser.add_argument("--run-id", default="default_run")
     parser.add_argument("--read-root", type=Path, action="append")
     parser.add_argument("--output-root", type=Path)
+    parser.add_argument("--mean-details", action="store_true")
     args = parser.parse_args()
     if args.data is None and any(value is not None for value in (args.dataset_id, args.dataset_hash, args.sheet)):
         parser.error("--dataset-id, --dataset-hash and --sheet require --data")
@@ -141,7 +146,10 @@ def main() -> None:  # pragma: no cover
         max_rows=sandbox["max_rows"],
         max_cols=sandbox["max_cols"],
     )
-    engine = StatAuditEngine(registry=registry, output_root=args.output_root or REPO_ROOT / sandbox["output_root"])
+    engine = StatAuditEngine(
+        registry=registry, output_root=args.output_root or REPO_ROOT / sandbox["output_root"],
+        mean_details=args.mean_details,
+    )
     if args.data is not None:
         profile = engine.register_dataset(args.data, dataset_id=args.dataset_id, sheet_name=args.sheet)
         if args.dataset_hash is not None and profile["dataset_hash"] != args.dataset_hash:
