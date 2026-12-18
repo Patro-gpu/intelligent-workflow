@@ -325,25 +325,41 @@ class StatAuditEngine:
                     isinstance(expected_val, float) and not np.isfinite(expected_val)
                 ):
                     raise ValueError("Filter values must be finite JSON scalars")
-                df = df[df[col_id] == expected_val]
+                series_col = df[col_id]
+                if isinstance(expected_val, str) and pd.api.types.is_datetime64_any_dtype(series_col):
+                    mask = series_col.dt.strftime("%Y-%m-%d") == expected_val
+                else:
+                    mask = series_col == expected_val
+                    if (isinstance(expected_val, str) and not mask.any()
+                            and series_col.dropna().map(lambda v: hasattr(v, "strftime")).any()):
+                        mask = series_col.map(
+                            lambda v: v.strftime("%Y-%m-%d") if hasattr(v, "strftime") else v
+                        ) == expected_val
+                df = df[mask]
                 applied_filters[col_id] = expected_val
 
         series = df[target_col_id]
+        raw_value: Optional[float] = None
         value: Optional[float]
         if metric == "count":
-            value = float(series.dropna().shape[0])
+            raw_value = float(series.dropna().shape[0])
+            value = raw_value
         else:
             arr = _finite_numeric(series)
             if len(arr) == 0:
                 value = None
             elif metric == "mean":
-                value = _safe_float(np.mean(arr))
+                raw_value = float(np.mean(arr))
+                value = _safe_float(raw_value)
             elif metric == "median":
-                value = _safe_float(np.median(arr))
+                raw_value = float(np.median(arr))
+                value = _safe_float(raw_value)
             elif metric == "sum":
-                value = _safe_float(np.sum(arr))
+                raw_value = float(math.fsum(arr.tolist()))
+                value = _safe_float(raw_value)
             elif metric == "rate":
-                value = _safe_float(np.mean(arr > 0))
+                raw_value = float(np.mean(arr > 0))
+                value = _safe_float(raw_value)
             else:
                 value = None
 
@@ -353,6 +369,16 @@ class StatAuditEngine:
             "metric": metric,
             "filters": applied_filters or None,
         }
+        result_payload: Dict[str, Any] = {
+            "target_col_id": target_col_id,
+            "metric": metric,
+            "value": value,
+            "row_count": int(len(df)),
+        }
+        if self.mean_details:
+            params["mean_details"] = True
+            result_payload["exact_value"] = raw_value if (raw_value is not None and math.isfinite(raw_value)) else None
+            result_payload["filters"] = applied_filters
         return self._record_evidence(
             run_id=run_id,
             claim_id=claim_id,
@@ -362,12 +388,7 @@ class StatAuditEngine:
             estimand=f"{metric}({target_col_id})",
             scope_id="filtered" if applied_filters else "global",
             sample_size=int(len(df)),
-            result={
-                "target_col_id": target_col_id,
-                "metric": metric,
-                "value": value,
-                "row_count": int(len(df)),
-            },
+            result=result_payload,
         )
 
     # ------------------------------------------------------------------

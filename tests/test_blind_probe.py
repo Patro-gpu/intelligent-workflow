@@ -98,3 +98,113 @@ def test_distinguish_median_from_mean(task):
     assert b["result"]["metric"] == "median"
     assert b["result"]["treated_stat"] == 4
     assert b["result"]["control_stat"] == 1.5
+
+
+def test_cross_session_id_reuse_invalidates_and_blocks_subsequent_calls(task):
+    ticket, _ = task(ROWS)
+    first = blind.retrieve(ticket, session_id="wb-session-A")
+    assert first["reused"] is False
+    same = blind.retrieve(ticket, session_id="wb-session-A")
+    assert same["run"] == first["run"] and same["reused"] is True
+    # A new WorkBuddy session attempting to reuse the same ticket must fail and invalidate it.
+    with pytest.raises(ValueError, match="Cross-session"):
+        blind.retrieve(ticket, session_id="wb-session-B")
+    home = blind._session(ticket)
+    assert (home / "invalidated.json").is_file()
+    # Once invalidated, even the original session can no longer reuse the ticket.
+    with pytest.raises(ValueError, match="invalidated"):
+        blind.retrieve(ticket, session_id="wb-session-A")
+    assert len(list(blind.OUTPUT.glob("probe_*"))) == 1
+
+
+def test_cross_session_cwd_and_expired_window_without_session_id(task):
+    ticket_cwd, _ = task(ROWS)
+    first = blind.retrieve(ticket_cwd, caller_cwd="/WorkBuddy/2026-12-18-17-45-49")
+    assert first["reused"] is False
+    # Same caller_cwd within window still deduplicates.
+    same = blind.retrieve(ticket_cwd, caller_cwd="/WorkBuddy/2026-12-18-17-45-49")
+    assert same["reused"] is True and same["run"] == first["run"]
+    # Different session directory invalidates the ticket.
+    with pytest.raises(ValueError, match="working directory"):
+        blind.retrieve(ticket_cwd, caller_cwd="/WorkBuddy/2026-12-18-17-55-00")
+    assert (blind._session(ticket_cwd) / "invalidated.json").is_file()
+
+    # Even with identical cwd and no session_id, an expired reuse window invalidates sequential reuse,
+    # whereas truly overlapping concurrent requests still share one ledger.
+    ticket_win, _ = task(ROWS)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        c1, c2 = pool.map(
+            lambda _: blind.retrieve(ticket_win, caller_cwd="/same", reuse_window_seconds=0.0),
+            [0, 1],
+        )
+    assert c1["run"] == c2["run"] and c1["reused"] != c2["reused"]
+    with pytest.raises(ValueError, match="Reuse window expired"):
+        blind.retrieve(ticket_win, caller_cwd="/same", reuse_window_seconds=0.0)
+    assert (blind._session(ticket_win) / "invalidated.json").is_file()
+
+
+def test_offline_session_audit_classifies_statuses(task, tmp_path):
+    import json
+    from workbuddy.audit_sessions import audit_issued_tasks
+
+    t_ok, p_ok = task(ROWS)
+    blind.retrieve(t_ok, session_id="sess-ok")
+
+    t_untrig, p_untrig = task(ROWS)
+    t_cross, p_cross = task(ROWS)
+    blind.retrieve(t_cross, session_id="sess-1")
+
+    t_inv, p_inv = task(ROWS)
+    blind.retrieve(t_inv, session_id="sess-orig")
+    with pytest.raises(ValueError):
+        blind.retrieve(t_inv, session_id="sess-other")
+
+    t_dup, p_dup = task(ROWS)
+    blind.retrieve(t_dup, session_id="sess-dup")
+
+    index_path = tmp_path / "issued.json"
+    index_path.write_text(json.dumps({
+        "ok": {"package": str(p_ok), "task_hash": blind.digest(t_ok.encode())},
+        "untrig": {"package": str(p_untrig), "task_hash": blind.digest(t_untrig.encode())},
+        "cross": {"package": str(p_cross), "task_hash": blind.digest(t_cross.encode())},
+        "inv": {"package": str(p_inv), "task_hash": blind.digest(t_inv.encode())},
+        "dup": {"package": str(p_dup), "task_hash": blind.digest(t_dup.encode())},
+    }), encoding="utf-8")
+
+    # Simulate WorkBuddy project logs for untriggered builtin agent, cross-session reuse, and duplicate compute.
+    proj = tmp_path / "wb_projects"
+    s_untrig = proj / "run-untrig" / "sess-untrig.jsonl"
+    s_untrig.parent.mkdir(parents=True)
+    s_untrig.write_text("\n".join([
+        json.dumps({"type": "function_call", "sessionId": "sess-untrig", "name": "Bash",
+                    "arguments": json.dumps({"command": f"unzip {p_untrig.parent.name}/{p_untrig.name}"})}),
+        json.dumps({"type": "function_call", "sessionId": "sess-untrig", "name": "Skill",
+                    "arguments": json.dumps({"skill": "workbuddy-sheetagent"})}),
+    ]) + "\n", encoding="utf-8")
+
+    for sid in ("sess-c1", "sess-c2"):
+        f = proj / sid / f"{sid}.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({
+            "type": "function_call", "sessionId": sid, "name": "Bash",
+            "arguments": json.dumps({"command": f"~/.workbuddy/skills/shuzheng-excel-audit/scripts/ticket {t_cross}"}),
+        }) + "\n", encoding="utf-8")
+
+    s_dup = proj / "run-dup" / "sess-dup.jsonl"
+    s_dup.parent.mkdir(parents=True)
+    s_dup.write_text("\n".join([
+        json.dumps({"type": "function_call", "sessionId": "sess-dup", "name": "Bash",
+                    "arguments": json.dumps({"command": f"~/.workbuddy/skills/shuzheng-excel-audit/scripts/ticket {t_dup}"})}),
+        json.dumps({"type": "function_call", "sessionId": "sess-dup", "name": "mcp__sheetagent__calculate_formula",
+                    "arguments": json.dumps({"formula": "=AVERAGE(A2:A6)"})}),
+    ]) + "\n", encoding="utf-8")
+
+    report = audit_issued_tasks([index_path], output_root=blind.OUTPUT, projects_dir=proj)
+    statuses = {row["name"]: row["status"] for row in report["tasks"]}
+    assert statuses == {
+        "ok": "verified_first_run",
+        "untrig": "untriggered_builtin_agent",
+        "cross": "cross_session_reused",
+        "inv": "invalidated",
+        "dup": "duplicate_computation",
+    }

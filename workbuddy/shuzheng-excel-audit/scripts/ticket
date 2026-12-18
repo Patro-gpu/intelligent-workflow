@@ -1,9 +1,26 @@
 #!/bin/sh
 set -eu
 umask 077
-export MOCK_MODE=true PYTHONNOUSERSITE=1
+caller_cwd=$(pwd -P)
+export MOCK_MODE=true PYTHONNOUSERSITE=1 SHUZHENG_CALLER_CWD="$caller_cwd"
 unset PYTHONPATH PYTHONHOME
-[ "$#" -eq 1 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd)
-cd "$(cat "$here/repository")"
-exec "$(cat "$here/python")" -I -c 'import os,sys;sys.path.insert(0,os.getcwd());from workflows.blind_probe import main;main()' --ticket "$1"
+repo=$(cat "$here/repository")
+py=$(cat "$here/python")
+cd "$repo"
+case "$#" in
+  1)
+    exec "$py" -I -c 'import os,sys;sys.path.insert(0,os.getcwd());from workflows.blind_probe import main;main()' --ticket "$1"
+    ;;
+  2)
+    [ "$1" = "--inspect" ] || exit 2
+    exec "$py" -I -c 'import os,sys;sys.path.insert(0,os.getcwd());from workflows.blind_probe import main;main()' --ticket "$2" --inspect
+    ;;
+  3)
+    [ "$1" = "--plan" ] || exit 2
+    exec "$py" -I -c 'import os,sys;sys.path.insert(0,os.getcwd());from workflows.blind_probe import main;main()' --ticket "$2" --plan "$3"
+    ;;
+  *)
+    exit 2
+    ;;
+esac
