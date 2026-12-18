@@ -22,7 +22,7 @@ def task(tmp_path, monkeypatch):
     inputs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=inputs) as tmp:
         path = inputs / os.path.basename(tmp) / "test.xlsx"
-        def issue(rows):
+        def issue(rows, metrics=None):
             book = Workbook()
             sheet = book.active
             sheet.append(["amount", "group", "area"])
@@ -30,7 +30,7 @@ def task(tmp_path, monkeypatch):
                 sheet.append(row)
             book.save(path)
             pair = ("amount", "group")
-            return blind.issue(path, "Sheet", [pair, pair, pair + ("area",)], "Review", "test")
+            return blind.issue(path, "Sheet", [pair, pair, pair + ("area",)], "Review", "test", metrics=metrics)
         yield issue
 
 
@@ -86,3 +86,15 @@ def test_reject_unissued_or_replaced_data(task):
     with pytest.raises(ValueError):
         blind.retrieve(code)
     assert not list(blind.OUTPUT.glob("probe_*"))
+
+def test_distinguish_median_from_mean(task):
+    with pytest.raises(ValueError):
+        task(ROWS, ["mean"])
+    with pytest.raises(ValueError):
+        task(ROWS, ["median", "sum", "mean"])
+    ticket, _ = task(ROWS, ["mean", "median", "mean"])
+    a, b, _ = blind.retrieve(ticket)["receipts"]
+    assert a["id"] != b["id"]
+    assert b["result"]["metric"] == "median"
+    assert b["result"]["treated_stat"] == 4
+    assert b["result"]["control_stat"] == 1.5

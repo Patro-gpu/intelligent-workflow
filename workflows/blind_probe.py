@@ -45,7 +45,7 @@ def _write(path, data):
         stream.write(canonical_json(data))
 
 
-def issue(workbook: Path, sheet: str, queries, task: str, label: str):
+def issue(workbook: Path, sheet: str, queries, task: str, label: str, *, metrics=None):
     """Organizer only. Issue a new ZIP and a sealed input snapshot, never an answer."""
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", label):
         raise ValueError("Invalid label")
@@ -60,10 +60,14 @@ def issue(workbook: Path, sheet: str, queries, task: str, label: str):
         raise ValueError("Input changed")
     keys = ("target_col_id", "group_col_id", "stratify_col_id")
     requests = []
-    for query in queries:
+    queries = list(queries)
+    metrics = ["mean"] * len(queries) if metrics is None else metrics
+    for query, metric in zip(queries, metrics, strict=True):
+        if metric not in ("mean", "median"):
+            raise ValueError("Unsupported comparison metric")
         if len(query) not in (2, 3):
             raise ValueError("Expected target, group and optional stratum")
-        args = {}
+        args = {"metric": metric}
         for key, name in zip(keys, query):
             col, = [c for c in profile.columns if c.raw_name_hash == digest(name.encode())]
             args[key] = col.col_id
