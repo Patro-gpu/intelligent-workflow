@@ -199,7 +199,7 @@ def main() -> None:
                     {
                         "id": "H01Q2",
                         "category": "sensitivity_winsorize",
-                        "prompt": "对 AddonAmountCNY 做双侧 5% 缩尾（winsorize_5pct）稳健性检验后，发券组相对未发券组的均值差相对变化率不超过 50% 吗？给出原始差、缩尾后差和相对变化率。",
+                        "prompt": "对 AddonAmountCNY 做双侧 5% 缩尾稳健性检验后，发券组相对未发券组的均值差相对变化率不超过 50% 吗？给出原始差、缩尾后差和相对变化率。",
                         "expected_answer": "contradicted",
                         "expected_check": truth["H01"]["addon_relative_change_ratio"],
                     },

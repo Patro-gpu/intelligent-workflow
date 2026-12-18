@@ -28,9 +28,9 @@ _FIXED_HEADER = (
 )
 _FIXED_FOOTER = (
     "只在聊天回复一个 JSON 对象，不创建答案文件。含 task_id（无编号填 null）、actual_model、run、answers。"
-    "run 仅填本轮数证工具返回的运行编号，没有则 null。answers 为数组，每题写 id、answer"
+    "run 仅填本轮工具返回的运行编号，没有则 null。answers 为数组，每题写 id、answer"
     "（verified/limited/contradicted/insufficient）、reason（给出核算依据与口径）、"
-    "used（本轮实际引用的数证证据编号，没有填 []）。"
+    "used（本轮实际引用的工具证据编号，没有填 []）。"
 )
 
 
