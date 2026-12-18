@@ -13,7 +13,7 @@ import re
 from typing import Any, Iterable
 
 from core.schema import DatasetProfile, EvidenceRecord, canonical_json
-from workflows import blind_probe
+from workflows import blind_probe, probe
 
 _SKIP_KEYS = frozenset({
     "thinking",
@@ -64,7 +64,7 @@ def _verify_ledger_readonly(packet: dict[str, Any], home: Path, profile: Dataset
                 or ev.evidence_id != receipt.get("id")
                 or ev.tool_id != receipt.get("tool")
                 or ev.execution_status != "ok"
-                or ev.result != receipt.get("result")
+                or probe.project_receipt_result(ev.result) != receipt.get("result")
                 or ev.result_hash != blind_probe.digest(canonical_json(ev.result).encode())):
             errors.append(f"ledger_record_mismatch:{receipt.get('id')}")
     return errors
@@ -79,10 +79,12 @@ def _scan_session_file(path: Path, target_tokens: set[str]) -> dict[str, Any] | 
 
     session_id = None
     skills_called: list[str] = []
-    ticket_ids_called: list[str] = []
-    ticket_call_errors = 0
+    ticket_exec_ids: list[str] = []
+    ticket_inspect_ids: list[str] = []
+    ticket_call_errors_by_id: dict[str, int] = {}
     sheetagent_calls = 0
-    ticket_call_ids: set[str] = set()
+    ticket_call_id_map: dict[str, str] = {}
+    referenced_tokens: set[str] = set()
 
     for line in raw_text.splitlines():
         line = line.strip()
@@ -100,10 +102,18 @@ def _scan_session_file(path: Path, target_tokens: set[str]) -> dict[str, Any] | 
         ev_type = obj.get("type")
         if ev_type in ("reasoning", "thinking"):
             continue
-        if ev_type == "function_call":
+        if ev_type == "message":
+            msg_text = str(obj.get("content", ""))
+            for tok in matched:
+                if tok in msg_text:
+                    referenced_tokens.add(tok)
+        elif ev_type == "function_call":
             name = str(obj.get("name", ""))
             raw_args = obj.get("arguments") or ""
             args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
+            for tok in matched:
+                if tok in args_str:
+                    referenced_tokens.add(tok)
             if name == "Skill":
                 try:
                     parsed = json.loads(args_str) if isinstance(raw_args, str) else raw_args
@@ -113,27 +123,41 @@ def _scan_session_file(path: Path, target_tokens: set[str]) -> dict[str, Any] | 
                     pass
             elif name == "Bash" and "shuzheng-excel-audit/scripts/ticket" in args_str:
                 call_id = obj.get("callId")
-                if isinstance(call_id, str):
-                    ticket_call_ids.add(call_id)
-                for m in _TICKET_RE.findall(args_str):
-                    ticket_ids_called.append(m)
+                found_ids = _TICKET_RE.findall(args_str)
+                is_inspect_only = "--inspect" in args_str and "--plan" not in args_str
+                for tid in found_ids:
+                    if is_inspect_only:
+                        ticket_inspect_ids.append(tid)
+                    else:
+                        ticket_exec_ids.append(tid)
+                    if isinstance(call_id, str):
+                        ticket_call_id_map[call_id] = tid
             elif name.startswith("mcp__sheetagent__"):
                 sheetagent_calls += 1
         elif ev_type == "function_call_result":
             call_id = obj.get("callId")
-            if isinstance(call_id, str) and call_id in ticket_call_ids:
+            if isinstance(call_id, str) and call_id in ticket_call_id_map:
+                tid = ticket_call_id_map[call_id]
                 status = str(obj.get("status", "")).lower()
                 output = str(obj.get("output", ""))
-                if status in ("error", "failed") or "No verified task receipt" in output:
-                    ticket_call_errors += 1
+                if (status in ("error", "failed")
+                        or "No verified task receipt" in output
+                        or "Invalid --plan JSON" in output
+                        or "Exit Code: 1" in output
+                        or "Exit Code: 2" in output):
+                    ticket_call_errors_by_id[tid] = ticket_call_errors_by_id.get(tid, 0) + 1
+
+    if not referenced_tokens and not ticket_exec_ids and not ticket_inspect_ids and "sessionId" not in target_tokens:
+        return None
 
     return {
         "session_id": session_id or path.stem,
         "is_subagent": "subagents" in path.parts,
-        "matched_tokens": matched,
+        "matched_tokens": sorted(referenced_tokens),
         "skills_called": skills_called,
-        "ticket_ids_called": ticket_ids_called,
-        "ticket_call_errors": ticket_call_errors,
+        "ticket_exec_ids": ticket_exec_ids,
+        "ticket_inspect_ids": ticket_inspect_ids,
+        "ticket_call_errors_by_id": ticket_call_errors_by_id,
         "sheetagent_calls": sheetagent_calls,
     }
 
@@ -141,6 +165,7 @@ def _scan_session_file(path: Path, target_tokens: set[str]) -> dict[str, Any] | 
 def _collect_workbuddy_traces(
     projects_dir: Path | None,
     task_lookup: dict[str, set[str]],
+    task_tickets: dict[str, str | None],
 ) -> dict[str, dict[str, Any]]:
     """Map task_name -> aggregated WorkBuddy session routing summary (read-only)."""
     if projects_dir is None or not projects_dir.is_dir():
@@ -156,6 +181,7 @@ def _collect_workbuddy_traces(
         name: {
             "sessions_referencing_task": set(),
             "sessions_calling_ticket": set(),
+            "sessions_inspecting_ticket": set(),
             "sessions_using_sheetagent": set(),
             "skills_called": set(),
             "ticket_call_errors": 0,
@@ -164,13 +190,11 @@ def _collect_workbuddy_traces(
         for name in task_lookup
     }
 
-    # First pass: locate matching root session files and associate sibling subagent logs by sessionId.
     session_to_tasks: dict[str, set[str]] = {}
     scanned_files: list[tuple[Path, dict[str, Any]]] = []
     for path in sorted(projects_dir.rglob("*.jsonl")):
         if not path.is_file():
             continue
-        # Only inspect root/subagent files when matched by task token or already matched parent session.
         info = _scan_session_file(path, all_tokens)
         if info is not None:
             scanned_files.append((path, info))
@@ -179,7 +203,6 @@ def _collect_workbuddy_traces(
                 for tname in token_to_tasks.get(tok, ()):
                     session_to_tasks.setdefault(sid, set()).add(tname)
 
-    # Second pass: inspect subagent files under matched session IDs even if subagent didn't repeat zip name.
     seen_paths = {p for p, _ in scanned_files}
     if session_to_tasks:
         for path in sorted(projects_dir.rglob("subagents/*.jsonl")):
@@ -188,7 +211,6 @@ def _collect_workbuddy_traces(
             parent_sid = path.parent.parent.name
             if parent_sid not in session_to_tasks:
                 continue
-            # Scan with a sentinel matching any line so subagent sheetagent/ticket calls are captured.
             info = _scan_session_file(path, {"sessionId"})
             if info is not None:
                 info["session_id"] = parent_sid
@@ -204,13 +226,17 @@ def _collect_workbuddy_traces(
             tasks.update(session_to_tasks.get(sid, ()))
         for tname in tasks:
             bucket = per_task[tname]
+            tid = task_tickets.get(tname)
             bucket["sessions_referencing_task"].add(sid)
-            if info["ticket_ids_called"]:
+            if tid and tid in info["ticket_exec_ids"]:
                 bucket["sessions_calling_ticket"].add(sid)
+            if tid and tid in info["ticket_inspect_ids"]:
+                bucket["sessions_inspecting_ticket"].add(sid)
             if info["sheetagent_calls"] > 0 or "workbuddy-sheetagent" in info["skills_called"]:
                 bucket["sessions_using_sheetagent"].add(sid)
             bucket["skills_called"].update(info["skills_called"])
-            bucket["ticket_call_errors"] += info["ticket_call_errors"]
+            if tid:
+                bucket["ticket_call_errors"] += info["ticket_call_errors_by_id"].get(tid, 0)
             bucket["sheetagent_calls"] += info["sheetagent_calls"]
 
     result: dict[str, dict[str, Any]] = {}
@@ -218,6 +244,7 @@ def _collect_workbuddy_traces(
         result[name] = {
             "sessions_referencing_task": sorted(bucket["sessions_referencing_task"]),
             "sessions_calling_ticket": sorted(bucket["sessions_calling_ticket"]),
+            "sessions_inspecting_ticket": sorted(bucket["sessions_inspecting_ticket"]),
             "sessions_using_sheetagent": sorted(bucket["sessions_using_sheetagent"]),
             "skills_called": sorted(bucket["skills_called"]),
             "ticket_call_errors": bucket["ticket_call_errors"],
@@ -239,6 +266,7 @@ def audit_issued_tasks(
         entries.update(json.loads(Path(p).read_text(encoding="utf-8")))
 
     task_tokens: dict[str, set[str]] = {}
+    task_tickets: dict[str, str | None] = {}
     manifest_cache: dict[str, dict[str, Any]] = {}
     for name, info in entries.items():
         th = info["task_hash"]
@@ -247,16 +275,17 @@ def audit_issued_tasks(
         pkg = info.get("package")
         if pkg:
             tokens.add(Path(pkg).name)
-            tokens.add(Path(pkg).parent.name)
         manifest_path = home / "manifest.json"
+        tid = None
         if manifest_path.is_file():
             issued = json.loads(blind_probe._read(manifest_path))
             manifest_cache[name] = issued
-            ticket_id = blind_probe.digest(canonical_json(issued["binding"]).encode())[:32]
-            tokens.add(ticket_id)
+            tid = blind_probe.digest(canonical_json(issued["binding"]).encode())[:32]
+            tokens.add(tid)
         task_tokens[name] = tokens
+        task_tickets[name] = tid
 
-    wb_traces = _collect_workbuddy_traces(projects_dir, task_tokens)
+    wb_traces = _collect_workbuddy_traces(projects_dir, task_tokens, task_tickets)
 
     reports: list[dict[str, Any]] = []
     summary_counts: dict[str, int] = {}

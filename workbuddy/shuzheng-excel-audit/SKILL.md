@@ -16,14 +16,15 @@ description: 数证，核验 Excel 工作簿中的量化业务判断（verified/
 ```
 
 2. **开放自主规划任务包**（TASK.txt 标注 `mode=open`）：
-   - 先只读查询安全字段清单、低基数离散值与 `dataset_hash`：
+   - 先只读查询安全字段清单、低基数离散值、`dataset_hash` 与 `plan_template`：
      ```sh
      ~/.workbuddy/skills/shuzheng-excel-audit/scripts/ticket --inspect ID
      ```
-   - 再根据字段清单和题目构造受限 `Plan` JSON（仅限 `inspect_data` / `aggregate` / `group_compare` / `sensitivity_check`，使用 `col_id`、枚举指标与最多 3 个标量 `filters`，上限 8 条请求；分组求和或占比优先用 `aggregate` 的 `metric="sum"` 加 `filters`，避免用均值乘行数近似），一次性执行取证：
+   - 再按 `plan_template` 的精确 JSON 格式（顶层必须包含 `"dataset_hash"` 和 `"requests"`，每项必须为 `{"tool":"...","args":{...}}`，不可改写成 `params`/`op` 或额外加 `id` 字段）构造受限计划，上限 8 条请求，一次性执行取证：
      ```sh
-     ~/.workbuddy/skills/shuzheng-excel-audit/scripts/ticket --plan ID '<PLAN_JSON>'
+     ~/.workbuddy/skills/shuzheng-excel-audit/scripts/ticket --plan ID '{"dataset_hash":"<复制--inspect的dataset_hash>","requests":[{"tool":"group_compare","args":{"target_col_id":"col_03","group_col_id":"col_01","metric":"mean","stratify_col_id":"col_02"}},{"tool":"aggregate","args":{"target_col_id":"col_04","metric":"sum","filters":{"col_02":1}}},{"tool":"sensitivity_check","args":{"target_col_id":"col_04","group_col_id":"col_01","method":"winsorize_5pct"}}]}'
      ```
+   - 提示：`--inspect` 已返回全部列清单与缺失数，通常无需再放 `inspect_data`；分组求和或占比优先用 `aggregate` 的 `metric="sum"` 加 `filters`，避免用均值乘行数近似；切勿阅读仓库源码猜测格式。
 
 编号绑定发放包的工作簿快照，且禁止跨会话复用；若返回失效或拒绝错误，须如实报告并请操作者重新发包，不得引用旧证据或自编编号。
 

@@ -64,6 +64,8 @@ def test_open_ticket_inspect_and_filtered_sum_plan_via_real_stdio_mcp(open_workb
     schema = blind.inspect_ticket(ticket)
     assert schema["mode"] == "open"
     assert schema["rows"] == 5
+    assert schema["plan_template"]["dataset_hash"] == schema["dataset_hash"]
+    assert all("tool" in r and "args" in r for r in schema["plan_template"]["requests"])
     assert not (blind._session(ticket) / "started").exists()
     assert not list(blind.OUTPUT.glob("probe_*"))
 
@@ -127,10 +129,35 @@ def test_open_ticket_rejects_illegal_plans_and_missing_plan(open_workbook):
         {"dataset_hash": "0" * 64, "requests": [{"tool": "inspect_data", "args": {}}]},
     ]
     for bad in bad_plans:
-        with pytest.raises(ValueError):
+        with pytest.raises(blind.PlanFormatError):
             blind.retrieve(ticket, plan=bad, session_id="s1")
     assert not (blind._session(ticket) / "started").exists()
     assert not list(blind.OUTPUT.glob("probe_*"))
+
+
+def test_open_ticket_with_inspect_data_in_plan_passes_verify_and_audit(open_workbook, tmp_path):
+    from workbuddy.audit_sessions import audit_issued_tasks
+
+    wb = open_workbook(["Group", "Amount"], [("A", 10), ("B", 25)])
+    ticket, pkg = blind.issue_open(wb, "Data", "Q1 Amount 总和是多少？", "WithInspect")
+    schema = blind.inspect_ticket(ticket)
+    plan = {
+        "dataset_hash": schema["dataset_hash"],
+        "requests": [
+            {"tool": "inspect_data", "args": {}},
+            {"tool": "aggregate", "args": {"target_col_id": "col_02", "metric": "sum"}},
+        ],
+    }
+    res = blind.retrieve(ticket, plan=plan, session_id="sess-insp")
+    assert len(res["receipts"]) == 2
+    assert res["receipts"][0]["result"]["row_count"] == 2
+    assert res["receipts"][1]["result"]["exact_value"] == pytest.approx(35.0)
+
+    idx = tmp_path / "issued.json"
+    idx.write_text(json.dumps({"t1": {"package": str(pkg), "task_hash": blind.digest(ticket.encode())}}), encoding="utf-8")
+    report = audit_issued_tasks([idx], output_root=blind.OUTPUT)
+    assert report["tasks"][0]["status"] == "verified_first_run"
+    assert report["tasks"][0]["errors"] == []
 
 
 def test_auto_planner_handles_unseen_saas_workbook_with_stratification_and_sensitivity(open_workbook):

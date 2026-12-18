@@ -108,6 +108,14 @@ class Plan(StrictModel):
     requests: list[Probe] = Field(min_length=1, max_length=8)
 
 
+def project_receipt_result(result: dict) -> dict:
+    """Project an EvidenceRecord result into the compact receipt view used by probe."""
+    data = dict(result)
+    if "column_summaries" in data:
+        return {k: data[k] for k in ("row_count", "col_count", "duplicate_rows")}
+    return data
+
+
 async def execute(profile, path, sheet, plan: Plan, *, scoped_means=False):
     requests = normalize_plan_requests(profile, plan)
     run = "probe_" + uuid4().hex
@@ -125,9 +133,7 @@ async def execute(profile, path, sheet, plan: Plan, *, scoped_means=False):
             if (ev.claim_id != run or ev.tool_id != tool or ev.execution_status != "ok"
                     or ev.result_hash != hashlib.sha256(canonical_json(ev.result).encode()).hexdigest()):
                 raise MCPToolError("Invalid receipt")
-            data = dict(ev.result)
-            if "column_summaries" in data:
-                data = {k: data[k] for k in ("row_count", "col_count", "duplicate_rows")}
+            data = project_receipt_result(ev.result)
             receipts.append(dict(id=ev.evidence_id, tool=tool, args=args, applicable=ev.applicable,
                                  result=data, limitations=ev.limitations))
     output = dict(run=run, dataset_hash=profile.dataset_hash, receipts=receipts)

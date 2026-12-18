@@ -308,6 +308,10 @@ def _load_verified_ticket(ticket: str):
     return home, issued, manifest, profile, path
 
 
+class PlanFormatError(ValueError):
+    """Submitted --plan JSON did not match the restricted Plan schema."""
+
+
 def inspect_ticket(ticket: str) -> dict:
     """Strictly read-only schema inspection for restricted planning. Never executes MCP or creates receipts."""
     home, _, manifest, profile, path = _load_verified_ticket(ticket)
@@ -334,6 +338,14 @@ def inspect_ticket(ticket: str) -> dict:
             "group_compare": ["target_col_id", "group_col_id", "metric(mean|median)", "stratify_col_id?"],
             "sensitivity_check": ["target_col_id", "group_col_id", "method(winsorize_5pct|trim_top_1pct|median_vs_mean|drop_outliers_iqr)"],
         },
+        "plan_template": {
+            "dataset_hash": profile.dataset_hash,
+            "requests": [
+                {"tool": "group_compare", "args": {"target_col_id": "col_XX", "group_col_id": "col_YY", "metric": "mean"}},
+                {"tool": "aggregate", "args": {"target_col_id": "col_XX", "metric": "sum", "filters": {"col_YY": "val"}}},
+                {"tool": "sensitivity_check", "args": {"target_col_id": "col_XX", "group_col_id": "col_YY", "method": "winsorize_5pct"}},
+            ],
+        },
         "max_requests": 8,
     }
 
@@ -357,21 +369,27 @@ def _verify(packet, home, profile):
                 or ev.evidence_id != receipt["id"]
                 or ev.tool_id not in _ALLOWED_PROBE_TOOLS
                 or ev.tool_id != receipt["tool"]
-                or ev.execution_status != "ok" or ev.result != receipt["result"]
+                or ev.execution_status != "ok"
+                or probe.project_receipt_result(ev.result) != receipt["result"]
                 or ev.result_hash != digest(canonical_json(ev.result).encode())):
             raise ValueError("Invalid ledger")
 
 
 def _parse_submitted_plan(raw_plan: probe.Plan | dict | str) -> probe.Plan:
-    if isinstance(raw_plan, probe.Plan):
-        return raw_plan
-    if isinstance(raw_plan, str):
-        if len(raw_plan) > 8192:
-            raise ValueError("Plan too large")
-        return probe.Plan.model_validate_json(raw_plan)
-    if isinstance(raw_plan, dict):
-        return probe.Plan.model_validate(raw_plan)
-    raise ValueError("Invalid plan payload")
+    try:
+        if isinstance(raw_plan, probe.Plan):
+            return raw_plan
+        if isinstance(raw_plan, str):
+            if len(raw_plan) > 8192:
+                raise PlanFormatError("Plan too large")
+            return probe.Plan.model_validate_json(raw_plan)
+        if isinstance(raw_plan, dict):
+            return probe.Plan.model_validate(raw_plan)
+    except PlanFormatError:
+        raise
+    except Exception as exc:
+        raise PlanFormatError("Plan schema mismatch") from exc
+    raise PlanFormatError("Invalid plan payload")
 
 
 def retrieve(
@@ -397,7 +415,12 @@ def retrieve(
         if plan is not None:
             raise ValueError("Registered ticket does not accept an external plan")
         active_plan = probe.Plan.model_validate(manifest["plan"])
-    normalized_requests = probe.normalize_plan_requests(profile, active_plan)
+    try:
+        normalized_requests = probe.normalize_plan_requests(profile, active_plan)
+    except ValueError as exc:
+        if mode == "open":
+            raise PlanFormatError(str(exc)) from exc
+        raise
     plan_hash = digest(canonical_json(normalized_requests).encode())
 
     with os.fdopen(os.open(home / "lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
@@ -481,6 +504,12 @@ def main(argv: list[str] | None = None):
             print(canonical_json(inspect_ticket(args.ticket)))
         else:
             print(canonical_json(retrieve(args.ticket, plan=args.plan)))
+    except PlanFormatError:
+        parser.exit(
+            1,
+            'Invalid --plan JSON. Expected {"dataset_hash":"<64-hex>","requests":[{"tool":"...","args":{...}}]} '
+            "(1-8 items; run --inspect first to copy dataset_hash and plan_template).\n",
+        )
     except Exception:
         parser.exit(1, "No verified task receipt. Check task ID, plan, or request a fresh package.\n")
 
