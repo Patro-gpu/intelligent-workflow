@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>数证 Audit（Shuzheng Audit）交互式动画演示</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --surface: #111a2e;
+    --card: #16223a;
+    --border: rgba(148, 163, 184, 0.22);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    background: radial-gradient(circle at 18% 12%, #172554 0%, var(--bg) 52%);
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 28px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(11, 17, 32, 0.85);
+    backdrop-filter: blur(10px);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--cyan), var(--emerald));
+    display: grid; place-items: center; font-weight: 800; color: #0b1120; font-size: 16px;
+    box-shadow: 0 0 20px rgba(56, 189, 248, 0.35);
+  }
+  .brand h1 { font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
+  .brand span { font-size: 12px; color: var(--muted); display: block; }
+  .nav-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    padding: 7px 14px; border-radius: 999px; cursor: pointer; font-size: 13px;
+    transition: all 0.2s ease;
+  }
+  .pill:hover { border-color: var(--cyan); color: var(--text); }
+  .pill.active {
+    background: rgba(56, 189, 248, 0.16); border-color: var(--cyan); color: var(--cyan); font-weight: 600;
+  }
+  .controls { display: flex; gap: 8px; align-items: center; }
+  .btn {
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
+    transition: all 0.2s ease;
+  }
+  .btn:hover { border-color: var(--cyan); transform: translateY(-1px); }
+  .btn.primary { background: linear-gradient(135deg, #0284c7, #059669); border-color: transparent; }
+  .btn.active-auto { border-color: var(--emerald); color: var(--emerald); background: rgba(52, 211, 153, 0.12); }
+
+  main {
+    flex: 1;
+    max-width: 1220px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 26px 28px 40px;
+  }
+  .scene { display: none; animation: fadeUp 0.45s ease both; }
+  .scene.active { display: block; }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .scene-head { margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  .kicker { font-size: 12px; text-transform: uppercase; letter-spacing: 1.4px; color: var(--cyan); font-weight: 700; margin-bottom: 4px; }
+  .scene-head h2 { font-size: 26px; font-weight: 750; }
+  .subtitle { color: var(--muted); font-size: 14px; margin-top: 6px; max-width: 780px; line-height: 1.55; }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px;
+    box-shadow: 0 18px 40px rgba(2, 6, 23, 0.35);
+  }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  /* Scene 1: Architecture Flow */
+  .arch-stage {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+    align-items: stretch;
+    margin: 16px 0 22px;
+  }
+  @media (max-width: 960px) { .arch-stage { grid-template-columns: 1fr; } }
+  .node {
+    position: relative;
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 14px;
+    transition: all 0.35s ease;
+  }
+  .node.lit {
+    border-color: var(--cyan);
+    box-shadow: 0 0 26px rgba(56, 189, 248, 0.28);
+    transform: translateY(-4px);
+  }
+  .node.lit-green {
+    border-color: var(--emerald);
+    box-shadow: 0 0 26px rgba(52, 211, 153, 0.28);
+    transform: translateY(-4px);
+  }
+  .node-tag {
+    display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 8px;
+    border-radius: 999px; margin-bottom: 8px; background: rgba(56, 189, 248, 0.15); color: var(--cyan);
+  }
+  .node h3 { font-size: 15px; margin-bottom: 6px; }
+  .node p { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .invariants {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px;
+  }
+  @media (max-width: 780px) { .invariants { grid-template-columns: 1fr; } }
+  .inv-pill {
+    display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.28); font-size: 12.5px;
+  }
+  .dot {
+    width: 9px; height: 9px; border-radius: 50%; background: var(--emerald);
+    box-shadow: 0 0 10px var(--emerald); flex-shrink: 0; animation: pulse 2s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+  /* Bars & Charts */
+  .bar-row { margin: 14px 0; }
+  .bar-meta { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; }
+  .bar-track {
+    height: 26px; background: rgba(15, 23, 42, 0.85); border-radius: 8px;
+    overflow: hidden; position: relative; border: 1px solid rgba(148,163,184,0.14);
+  }
+  .bar-fill {
+    height: 100%; border-radius: 8px; transition: width 0.85s cubic-bezier(.22,1,.36,1), background 0.4s;
+    display: flex; align-items: center; justify-content: flex-end; padding-right: 10px;
+    font-size: 12px; font-weight: 700; color: #0b1120; white-space: nowrap;
+  }
+  .fill-cyan { background: linear-gradient(90deg, #0284c7, var(--cyan)); }
+  .fill-emerald { background: linear-gradient(90deg, #059669, var(--emerald)); }
+  .fill-rose { background: linear-gradient(90deg, #e11d48, var(--rose)); color: #fff; }
+  .fill-amber { background: linear-gradient(90deg, #d97706, var(--amber)); }
+  .fill-muted { background: linear-gradient(90deg, #475569, #64748b); color: #f8fafc; }
+
+  .badge {
+    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  }
+  .badge-red { background: rgba(251, 113, 133, 0.16); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.4); }
+  .badge-green { background: rgba(52, 211, 153, 0.16); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.4); }
+  .badge-amber { background: rgba(251, 191, 36, 0.16); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4); }
+
+  .stat-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+  }
+  .stat-val { font-size: 30px; font-weight: 800; margin: 6px 0 4px; }
+  .stat-lbl { font-size: 12.5px; color: var(--muted); }
+
+  /* Scene 5 Security Console */
+  .console {
+    background: #060b16; border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+    line-height: 1.65; min-height: 230px; overflow-x: auto;
+  }
+  .log-line { opacity: 0; transform: translateX(-8px); animation: slideIn 0.35s ease forwards; margin-bottom: 4px; }
+  @keyframes slideIn { to { opacity: 1; transform: translateX(0); } }
+  .c-cyan { color: var(--cyan); }
+  .c-green { color: var(--emerald); }
+  .c-rose { color: var(--rose); }
+  .c-amber { color: var(--amber); }
+  .c-muted { color: var(--muted); }
+
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .note-box {
+    margin-top: 16px; padding: 12px 15px; border-radius: 10px;
+    background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--cyan);
+    font-size: 13px; color: #cbd5e1; line-height: 1.6;
+  }
+  footer {
+    text-align: center; padding: 12px; font-size: 12px; color: var(--muted);
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">证</div>
+    <div>
+      <h1>数证 Audit（Shuzheng Audit）</h1>
+      <span>多 Agent 辩论发现问题 · 白名单 MCP 确定性取证 · 规则引擎一锤定音</span>
+    </div>
+  </div>
+  <nav class="nav-pills" id="navPills">
+    <button class="pill active" data-scene="0">1. 三权分立架构</button>
+    <button class="pill" data-scene="1">2. 辛普森悖论反转</button>
+    <button class="pill" data-scene="2">3. 缩尾口径漂移</button>
+    <button class="pill" data-scene="3">4. 三层实测数据</button>
+    <button class="pill" data-scene="4">5. 跨会话防重演练</button>
+  </nav>
+  <div class="controls">
+    <button class="btn" id="prevBtn">← 上一幕</button>
+    <button class="btn primary" id="nextBtn">下一幕 →</button>
+    <button class="btn" id="autoBtn">▶ 自动播放</button>
+  </div>
+</header>
+
+<main>
+  <!-- SCENE 1 -->
+  <section class="scene active" data-index="0">
+    <div class="scene-head">
+      <div>
+        <div class="kicker">SCENE 01 · ARCHITECTURE & BOUNDED HARNESS</div>
+        <h2>三权分立架构与 6 阶段有界状态机</h2>
+        <p class="subtitle">ThinkClaw 让多个 AI 通过辩论形成意见；<b>数证 Audit</b> 让多个 AI 通过辩论发现待验证问题，再由可追溯白名单 MCP 证据和确定性规则决定结论是否成立。</p>
+      </div>
+      <button class="btn primary" id="replayArchBtn">↻ 重放流转动画</button>
+    </div>
+    <div class="panel">
+      <div class="arch-stage" id="archStage">
+        <div class="node" data-step="0">
+          <span class="node-tag">STAGE 1 · INIT</span>
+          <h3>Skill 1 体检与隔离</h3>
+          <p>只读加载 CSV/XLSX，所有列名映射为安全 <code>col_01..</code>，隔离恶意表头注入并冻结 <code>dataset_hash</code>。</p>
+        </div>
+        <div class="node" data-step="1">
+          <span class="node-tag">STAGE 2 · 辩论权</span>
+          <h3>异构双轨并行盲审</h3>
+          <p>DeepSeek（初审）‖ 豆包（反方）彼此不可见，仅提出结构化核验动作与缺口，<b>无权裁决</b>。双挂降级 Qwen 诚实标出。</p>
+        </div>
+        <div class="node" data-step="2">
+          <span class="node-tag">STAGE 3 · 取证权</span>
+          <h3>5 白名单 stdio MCP</h3>
+          <p>真实 FastMCP 子进程执行 <code>inspect_data / aggregate / group_compare / sensitivity_check / get_evidence</code>，严禁 <code>eval/exec</code>。</p>
+        </div>
+        <div class="node" data-step="3">
+          <span class="node-tag">STAGE 4–5 · 路由</span>
+          <h3>RULE_CHECK & 增量核查</h3>
+          <p>有效反证直接终止；关键缺口立刻止损（终裁 0 调用）；仅在存在未决争议时进入第 2 轮 5 枚举增量复核。</p>
+        </div>
+        <div class="node" data-step="4">
+          <span class="node-tag">STAGE 6 · 裁决权</span>
+          <h3>确定性 classify(state)</h3>
+          <p>纯确定性函数输出 <code>verified / limited / contradicted / insufficient</code>，逐条绑定唯一 <code>evidence_id</code> 与 MD/Word 报告。</p>
+        </div>
+      </div>
+
+      <div style="font-size:13px; font-weight:700; color:var(--emerald); margin-top:6px;">6 条全局硬不变量（181 项自动化测试全绿守卫）</div>
+      <div class="invariants">
+        <div class="inv-pill"><span class="dot"></span><span><code>round &lt;= 2</code> 严格有界循环</span></div>
+        <div class="inv-pill"><span class="dot"></span><span><code>judge_calls &lt;= 1</code> 昂贵终裁默认关闭</span></div>
+        <div class="inv-pill"><span class="dot"></span><span><code>duplicate_tool_executions == 0</code> 零重复算账</span></div>
+        <div class="inv-pill"><span class="dot"></span><span><code>invalid_evidence_accepted == 0</code> 零伪造证据</span></div>
+        <div class="inv-pill"><span class="dot"></span><span><code>judge_rule_overrides == 0</code> 禁止越权改判</span></div>
+        <div class="inv-pill"><span class="dot"></span><span><code>tool_calls_after_terminal == 0</code> 终态零调用</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCENE 2 -->
+  <section class="scene" data-index="1">
+    <div class="scene-head">
+      <div>
+        <div class="kicker">SCENE 02 · SIMPSON'S PARADOX (HOLDOUT H01Q1)</div>
+        <h2>一键戳破辛普森悖论：+66.97 元假象 → -14.77 元全线反转</h2>
+        <p class="subtitle">留出表 <code>H01_PromoAudit.xlsx</code>（600 笔电商订单）：命题声称“按三城等权口径，发券组订单均值至少比未发券组高 10 元”。点击下方按钮切换“混合视角”与“数证 MCP 分层拆解”。</p>
+      </div>
+      <div class="controls">
+        <button class="btn" id="simpsonOverallBtn">全表混合假象</button>
+        <button class="btn primary" id="simpsonStratBtn">数证 MCP 三城分层拆解</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+          <h3 id="simpsonTitle" style="font-size:17px;">当前视角：全表混合均值差（未分层陷阱）</h3>
+          <span id="simpsonBadge" class="badge badge-amber">表象：+66.97 元（易误判 VERIFIED）</span>
+        </div>
+        <div id="simpsonBars"></div>
+        <div class="note-box" id="simpsonExplain">
+          发券组 160/300 集中在高客单的 Tier1 城市，未发券组 160/300 集中在低客单的 Tier3 城市。直接算全表均值差会得到 <b>+66.97 元</b> 的虚假正向结论！
+        </div>
+      </div>
+      <div class="panel">
+        <h3 style="font-size:17px; margin-bottom:12px;">真实 stdio MCP 回执（<code>mode=open</code> 自主规划）</h3>
+        <div class="console" id="simpsonJson"></div>
+        <div class="grid-2" style="margin-top:14px;">
+          <div class="stat-card">
+            <div class="stat-lbl">未分层混合均值差（假象）</div>
+            <div class="stat-val" style="color:var(--amber);">+66.97 元</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-lbl">三城等权分层均值差（真相）</div>
+            <div class="stat-val" style="color:var(--rose);">-14.77 元</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCENE 3 -->
+  <section class="scene" data-index="2">
+    <div class="scene-head">
+      <div>
+        <div class="kicker">SCENE 03 · DETERMINISTIC CONSISTENCY VS FREE-CODE DRIFT (H01Q2)</div>
+        <h2>为什么不让 AI 自由写 Python？真实实测捕捉到的口径漂移</h2>
+        <p class="subtitle">同一道留出题 <code>H01Q2</code>（对 AddonAmountCNY 做双侧 5% 缩尾稳健性检验，差值变化率是否不超过 50%）：自由写代码出现 3 种口径与错误反转，数证 MCP 跨模型比特级一致。</p>
+      </div>
+      <button class="btn primary" id="replayDriftBtn">↻ 重放对比动画</button>
+    </div>
+    <div class="grid-2">
+      <div class="panel" style="border-color: rgba(251,113,133,0.4);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h3>原生自由代码（同伴 1 + 同伴 2 实测）</h3>
+          <span class="badge badge-red">口径分裂 · 推理瑕疵</span>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span>同伴 1 HY4/GLM & 同伴 2 HY4（全样本 5%/95% 线性插值）</span><b>71.77%</b></div>
+          <div class="bar-track"><div class="bar-fill fill-amber drift-bar" data-w="72%" style="width:0%">13.66 元 / 71.77%</div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span>同伴 2 GLM 主口径（误把“双侧 5%”写成 2.5%/97.5%）</span><b>71.00%</b></div>
+          <div class="bar-track"><div class="bar-fill fill-amber drift-bar" data-w="71%" style="width:0%">14.03 元 / 71.00%</div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span style="color:var(--rose);">同伴 2 GLM 按组 2.5%/97.5%（漏截 3% 极值 → 错判结论反转！）</span><b style="color:var(--rose);">4.81% ≤ 50% ✗</b></div>
+          <div class="bar-track"><div class="bar-fill fill-rose drift-bar" data-w="18%" style="width:0%">4.81% 反转错误</div></div>
+        </div>
+        <div class="note-box" style="border-left-color:var(--rose); background:rgba(251,113,133,0.08);">
+          <b>问题暴露：</b>发券组 300 笔中恰有 9 笔（3%）团购极值。原生 GLM 误按每侧 2.5%（只截 7.5 笔）算按组缩尾，得出 <b>4.81% 反转</b>的错误敏感性分析！同时同伴 1 的 GLM H02 自由脚本还出现 <b>31.35 积分</b> 长尾爆表。
+        </div>
+      </div>
+
+      <div class="panel" style="border-color: rgba(52,211,153,0.45);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h3>数证 Audit 确定性 MCP（<code>mode=open</code> v2）</h3>
+          <span class="badge badge-green">跨模型 100% 比特一致</span>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span>HY4 调用 <code>sensitivity_check(winsorize_5pct)</code></span><b style="color:var(--emerald);">70.4714%</b></div>
+          <div class="bar-track"><div class="bar-fill fill-emerald drift-bar" data-w="70.5%" style="width:0%">48.37 → 14.28 元 (70.47%)</div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-meta"><span>GLM-5.3-Flash 调用 <code>sensitivity_check(winsorize_5pct)</code></span><b style="color:var(--emerald);">70.4714%</b></div>
+          <div class="bar-track"><div class="bar-fill fill-emerald drift-bar" data-w="70.5%" style="width:0%">48.37 → 14.28 元 (70.47%)</div></div>
+        </div>
+        <div class="stat-card" style="margin-top:16px; border-color:rgba(52,211,153,0.35);">
+          <div class="stat-lbl">确定性证据账本回执 ID（跨模型完全一致）</div>
+          <div style="font-family:monospace; color:var(--cyan); font-size:15px; margin-top:6px;">ev_ee9026cf7d17 · CONTRADICTED · limitations: 衰减 70.5% &gt; 50%</div>
+        </div>
+        <div class="note-box" style="border-left-color:var(--emerald); background:rgba(52,211,153,0.08);">
+          <b>数证价值：</b>冻结的白名单统计引擎统一采用 <code>scipy.stats.mstats.winsorize(limits=(0.05, 0.05))</code>，无论换 HY4 还是 GLM，输出结果、误差容限与证据哈希完全一致，可机械复核。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCENE 4 -->
+  <section class="scene" data-index="3">
+    <div class="scene-head">
+      <div>
+        <div class="kicker">SCENE 04 · THREE-LAYER EMPIRICAL EVIDENCE</div>
+        <h2>三层实测数据交互看板（分口径呈现，绝不混并）</h2>
+        <p class="subtitle">点击切换三个独立实验层次：留出集实时开放规划对照、v1→v2 工程修复闭环、以及 20 案系统消融与四表预生成回执基线。</p>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="tabs" id="dataTabs">
+        <button class="pill active" data-tab="holdout">① 留出集 H01+H02 实时开放 vs 双同伴原生</button>
+        <button class="pill" data-tab="v1v2">② v1 → v2 工程修复闭环</button>
+        <button class="pill" data-tab="ablation">③ 20 案系统消融 &amp; 四表预生成边界</button>
+      </div>
+      <div id="tabContent"></div>
+    </div>
+  </section>
+
+  <!-- SCENE 5 -->
+  <section class="scene" data-index="4">
+    <div class="scene-head">
+      <div>
+        <div class="kicker">SCENE 05 · SECURITY &amp; OFFLINE AUDIT</div>
+        <h2>跨会话重用硬拦截与只读离线审计演练</h2>
+        <p class="subtitle">模拟完整单次盲测生命周期：会话 A 首次取证 → 同会话并发去重 → 会话 B 试图复用旧编号触发 <code>invalidated.json</code> 硬拦截 → 离线审计脚本一键识别。</p>
+      </div>
+      <button class="btn primary" id="runSecBtn">▶ 播放安全红线演练</button>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <h3 style="font-size:16px; margin-bottom:12px;">实时终端演练日志（对应 <code>scripts/demo_classroom.py</code>）</h3>
+        <div class="console" id="secConsole"></div>
+      </div>
+      <div class="panel">
+        <h3 style="font-size:16px; margin-bottom:12px;">四重防作弊与审计红线</h3>
+        <div class="stat-card" style="margin-bottom:12px;">
+          <div class="badge badge-green">1. SHA-256 快照绑定</div>
+          <p class="subtitle" style="margin-top:6px;">32 位 <code>task_id</code> 锁定原 ZIP 与只读工作簿副本哈希，篡改即拒。</p>
+        </div>
+        <div class="stat-card" style="margin-bottom:12px;">
+          <div class="badge badge-red">2. 跨会话永久失效（invalidated.json）</div>
+          <p class="subtitle" style="margin-top:6px;">保留同会话并发锁内去重；不同会话/目录/超窗重用立即写盘失效并阻断返回。</p>
+        </div>
+        <div class="stat-card" style="margin-bottom:12px;">
+          <div class="badge badge-amber">3. 绝不信模型自报</div>
+          <p class="subtitle" style="margin-top:6px;">实测 HY4 在 S02 与同伴 2 H01 两次自报 <code>claude-opus-6</code>，审计一律以客户端后台日志为准。</p>
+        </div>
+        <div class="stat-card">
+          <div class="badge badge-green">4. 严格只读离线审计</div>
+          <p class="subtitle" style="margin-top:6px;"><code>workbuddy.audit_sessions</code> 跳过内部推理与凭据，自动归类 <code>verified_first_run / untriggered / call_failed / duplicate_computation / invalidated</code>。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  数证 Audit（Shuzheng Audit）· 离线交互式演示页（键盘 ← / → 切幕，Space 播放当前幕动画）· 全部指标来自仓库已归档实测账本，无夸大与混并
+</footer>
+
+<script>
+const scenes = [...document.querySelectorAll('.scene')];
+const pills = [...document.querySelectorAll('#navPills .pill')];
+let currentScene = 0;
+let autoTimer = null;
+
+function showScene(idx) {
+  currentScene = (idx + scenes.length) % scenes.length;
+  scenes.forEach((s, i) => s.classList.toggle('active', i === currentScene));
+  pills.forEach((p, i) => p.classList.toggle('active', i === currentScene));
+  if (currentScene === 0) playArch();
+  if (currentScene === 1) renderSimpson(true);
+  if (currentScene === 2) playDrift();
+  if (currentScene === 3) renderTab(activeTab);
+  if (currentScene === 4) playSecurity();
+}
+
+pills.forEach(p => p.addEventListener('click', () => showScene(+p.dataset.scene)));
+document.getElementById('prevBtn').addEventListener('click', () => showScene(currentScene - 1));
+document.getElementById('nextBtn').addEventListener('click', () => showScene(currentScene + 1));
+
+const autoBtn = document.getElementById('autoBtn');
+autoBtn.addEventListener('click', () => {
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+    autoBtn.textContent = '▶ 自动播放';
+    autoBtn.classList.remove('active-auto');
+  } else {
+    autoBtn.textContent = '⏸ 停止播放';
+    autoBtn.classList.add('active-auto');
+    autoTimer = setInterval(() => showScene(currentScene + 1), 6500);
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') showScene(currentScene + 1);
+  if (e.key === 'ArrowLeft') showScene(currentScene - 1);
+  if (e.key === ' ') { e.preventDefault(); showScene(currentScene); }
+});
+
+/* Scene 1 animation */
+let archTimers = [];
+function playArch() {
+  archTimers.forEach(clearTimeout);
+  archTimers = [];
+  const nodes = [...document.querySelectorAll('#archStage .node')];
+  nodes.forEach(n => n.classList.remove('lit', 'lit-green'));
+  nodes.forEach((n, i) => {
+    archTimers.push(setTimeout(() => {
+      nodes.forEach(x => x.classList.remove('lit'));
+      n.classList.add(i === 4 ? 'lit-green' : 'lit');
+    }, i * 650 + 120));
+  });
+}
+document.getElementById('replayArchBtn').addEventListener('click', playArch);
+
+/* Scene 2 Simpson's Paradox */
+function renderSimpson(stratified) {
+  const title = document.getElementById('simpsonTitle');
+  const badge = document.getElementById('simpsonBadge');
+  const bars = document.getElementById('simpsonBars');
+  const exp = document.getElementById('simpsonExplain');
+  const jsonEl = document.getElementById('simpsonJson');
+  if (!stratified) {
+    title.textContent = '当前视角：全表混合均值差（未分层陷阱）';
+    badge.className = 'badge badge-amber';
+    badge.textContent = '表象：+66.97 元（易误判 VERIFIED）';
+    bars.innerHTML = `
+      <div class="bar-row">
+        <div class="bar-meta"><span>发券组整体均值（n=300，160 人在 Tier1 高价城）</span><b>236.90 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-amber" style="width:82%">236.90 元</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-meta"><span>未发券组整体均值（n=300，160 人在 Tier3 低价城）</span><b>169.93 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-muted" style="width:58%">169.93 元</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-meta"><span>混合均值差（发券 − 未发券）</span><b style="color:var(--amber);">+66.97 元 ≥ +10 元？</b></div>
+        <div class="bar-track"><div class="bar-fill fill-amber" style="width:74%">+66.97 元（构成混淆假象）</div></div>
+      </div>`;
+    exp.innerHTML = '如果不按城市层级拆解，直接算全表均值差会得到 <b>+66.97 元</b>，看似远超“至少高 10 元”的门槛。点击右侧 <b>数证 MCP 三城分层拆解</b> 查看反转！';
+  } else {
+    title.textContent = '当前视角：数证 MCP 按 CityTier 分层等权复算';
+    badge.className = 'badge badge-red';
+    badge.textContent = '真相：-14.77 元 · CONTRADICTED';
+    bars.innerHTML = `
+      <div class="bar-row">
+        <div class="bar-meta"><span>Tier1 一线城（300.11 vs 311.52，n=160/40）</span><b style="color:var(--rose);">-11.41 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-rose" style="width:45%">-11.41 元（发券更低）</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-meta"><span>Tier2 二线城（193.31 vs 208.49，n=100/100）</span><b style="color:var(--rose);">-15.18 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-rose" style="width:60%">-15.18 元（发券更低）</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-meta"><span>Tier3 三线城（92.64 vs 110.34，n=40/160）</span><b style="color:var(--rose);">-17.70 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-rose" style="width:70%">-17.70 元（发券更低）</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-meta"><span><b>三城各占 1/3 等权均值差</b></span><b style="color:var(--rose);">-14.77 元 &lt; +10 元</b></div>
+        <div class="bar-track"><div class="bar-fill fill-rose" style="width:58%">-14.7662 元 → 推翻原结论</div></div>
+      </div>`;
+    exp.innerHTML = '数证 <code>group_compare(stratify_col_id="col_02")</code> 一次算出三层全线为负，等权差 <b>-14.7662 元</b>，直接推翻原命题（<code>CONTRADICTED</code>）！';
+  }
+  jsonEl.innerHTML = `
+    <div class="log-line c-muted">// 真实 stdio MCP 回执（HY4 &amp; GLM 跨模型一致）</div>
+    <div class="log-line"><span class="c-cyan">"evidence_id"</span>: <span class="c-green">"ev_218491f76369"</span>,</div>
+    <div class="log-line"><span class="c-cyan">"tool"</span>: <span class="c-amber">"group_compare"</span>, <span class="c-cyan">"stratify_col_id"</span>: <span class="c-amber">"col_02"</span>,</div>
+    <div class="log-line"><span class="c-cyan">"treated_minus_control"</span>: <span class="c-amber">66.96606666666668</span>,</div>
+    <div class="log-line"><span class="c-cyan">"equal_weight_treated_minus_control"</span>: <span class="c-rose">-14.766158333333342</span>,</div>
+    <div class="log-line"><span class="c-cyan">"excluded_rows"</span>: 0, <span class="c-cyan">"verdict"</span>: <span class="c-rose">"contradicted"</span></div>`;
+}
+document.getElementById('simpsonOverallBtn').addEventListener('click', () => renderSimpson(false));
+document.getElementById('simpsonStratBtn').addEventListener('click', () => renderSimpson(true));
+
+/* Scene 3 Drift bars */
+function playDrift() {
+  const bars = [...document.querySelectorAll('.drift-bar')];
+  bars.forEach(b => b.style.width = '0%');
+  setTimeout(() => {
+    bars.forEach(b => b.style.width = b.dataset.w);
+  }, 100);
+}
+document.getElementById('replayDriftBtn').addEventListener('click', playDrift);
+
+/* Scene 4 Tabs */
+let activeTab = 'holdout';
+const tabContent = document.getElementById('tabContent');
+document.querySelectorAll('#dataTabs .pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#dataTabs .pill').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active');
+    activeTab = btn.dataset.tab;
+    renderTab(activeTab);
+  });
+});
+
+function renderTab(tab) {
+  if (tab === 'holdout') {
+    tabContent.innerHTML = `
+      <div class="grid-3" style="margin-bottom:18px;">
+        <div class="stat-card"><div class="stat-lbl">双模型总耗时（数证实时 v2 vs 原生均值）</div><div class="stat-val" style="color:var(--cyan);">177s vs 434s</div><div class="badge badge-green">端到端直降 59.2%</div></div>
+        <div class="stat-card"><div class="stat-lbl">GLM-5.3-Flash 两轮总积分</div><div class="stat-val" style="color:var(--emerald);">4.01 vs 19.92</div><div class="badge badge-green">降 79.9%（压平 31.35 爆表）</div></div>
+        <div class="stat-card"><div class="stat-lbl">自主触发 / 报错 / 重复核算 / 读源码</div><div class="stat-val" style="color:var(--emerald);">4/4 · 0 · 0 · 0</div><div class="badge badge-green">16/16 全绿 · 零口径漂移</div></div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <h4 style="margin-bottom:10px; color:var(--cyan);">端到端耗时对比（秒，越低越好）</h4>
+          <div class="bar-row"><div class="bar-meta"><span>HY4 同伴 1 / 同伴 2 原生均值</span><b>161.5s (171s / 152s)</b></div><div class="bar-track"><div class="bar-fill fill-muted" style="width:52%">161.5s</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>HY4 数证 mode=open v2（含现场 MCP）</span><b style="color:var(--emerald);">91s（降 43.7%）</b></div><div class="bar-track"><div class="bar-fill fill-emerald" style="width:29%">91s</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 同伴 1 / 同伴 2 原生均值</span><b>272.5s (315s / 230s)</b></div><div class="bar-track"><div class="bar-fill fill-muted" style="width:88%">272.5s</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 数证 mode=open v2（含现场 MCP）</span><b style="color:var(--emerald);">86s（降 68.4%）</b></div><div class="bar-track"><div class="bar-fill fill-cyan" style="width:28%">86s</div></div></div>
+        </div>
+        <div>
+          <h4 style="margin-bottom:10px; color:var(--amber);">WorkBuddy 消耗积分对比（原值，不折算 Token）</h4>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 同伴 1 原生（H02 长尾爆表 31.35）</span><b style="color:var(--rose);">33.80 积分</b></div><div class="bar-track"><div class="bar-fill fill-rose" style="width:96%">33.80</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 同伴 2 原生</span><b>6.03 积分</b></div><div class="bar-track"><div class="bar-fill fill-muted" style="width:22%">6.03</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 数证 mode=open v2（1.95 + 2.06）</span><b style="color:var(--emerald);">4.01 积分（稳态）</b></div><div class="bar-track"><div class="bar-fill fill-emerald" style="width:15%">4.01</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>HY4 原生均值 (15.67) vs 数证 v2 (14.67)</span><b style="color:var(--cyan);">降 6.4%（时间降 43.7%）</b></div><div class="bar-track"><div class="bar-fill fill-cyan" style="width:44%">14.67 vs 15.67</div></div></div>
+        </div>
+      </div>
+      <div class="note-box">诚实边界：原生 32/32 与数证 v2 16/16 标签均 100% 正确，本留出批次不宣称标签准确率提升；跨设备倍率未对齐，积分不折算 Token。</div>`;
+  } else if (tab === 'v1v2') {
+    tabContent.innerHTML = `
+      <div class="grid-3" style="margin-bottom:16px;">
+        <div class="stat-card"><div class="stat-lbl">4 轮总耗时（v1 → v2）</div><div class="stat-val" style="color:var(--cyan);">580s → 177s</div><div class="badge badge-green">降 69.5%</div></div>
+        <div class="stat-card"><div class="stat-lbl">4 轮总积分（v1 → v2）</div><div class="stat-val" style="color:var(--emerald);">39.55 → 18.68</div><div class="badge badge-green">降 52.8%</div></div>
+        <div class="stat-card"><div class="stat-lbl">调用报错 / 读源码试错</div><div class="stat-val" style="color:var(--emerald);">22→0 · 3/4→0/4</div><div class="badge badge-green">一次命中率 75% → 100%</div></div>
+      </div>
+      <div class="bar-row"><div class="bar-meta"><span>GLM H01（v1 缺模板诚实拒答 → v2 一次通过 4/4）</span><b>233s / 5.38 → 42s / 1.95</b></div><div class="bar-track"><div class="bar-fill fill-cyan" style="width:82%">耗时 -82.0% · 积分 -63.8%</div></div></div>
+      <div class="bar-row"><div class="bar-meta"><span>HY4 H02（v1 触发 inspect_data 校验 Bug → v2 修复一次通过）</span><b>163s / 20.03 → 44s / 7.17</b></div><div class="bar-track"><div class="bar-fill fill-emerald" style="width:73%">耗时 -73.0% · 积分 -64.2%</div></div></div>
+      <div class="bar-row"><div class="bar-meta"><span>GLM H02（v1 读源码试错 → v2 仅 5 次工具调用）</span><b>108s / 4.36 → 44s / 2.06</b></div><div class="bar-track"><div class="bar-fill fill-cyan" style="width:59%">耗时 -59.3% · 积分 -52.8%</div></div></div>
+      <div class="note-box">工程闭环故事：v1 完整归档不隐藏。基于 v1 后台日志定位到 2 处通用工程问题（<code>--inspect</code> 缺 <code>plan_template</code>、<code>inspect_data</code> 投影与账本校验不一致），修复并冻结于 <code>96b990d</code> 后，v2 全部 4 轮零报错一次命中。</div>`;
+  } else {
+    tabContent.innerHTML = `
+      <div class="grid-2">
+        <div>
+          <h4 style="margin-bottom:10px; color:var(--emerald);">20 案离线系统消融（裁决准确率 / 误判 Verified 率）</h4>
+          <div class="bar-row"><div class="bar-meta"><span>R0 固定脚本（误判 Verified 80%）</span><b>40% (8/20)</b></div><div class="bar-track"><div class="bar-fill fill-rose" style="width:40%">40%</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>R1 单模型裸答（误判 Verified 100%）</span><b>25% (5/20)</b></div><div class="bar-track"><div class="bar-fill fill-rose" style="width:25%">25%</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>R2 单模型 + MCP（误判 Verified 13.3%）</span><b>45% (9/20)</b></div><div class="bar-track"><div class="bar-fill fill-amber" style="width:45%">45%</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span><b>R5 数证完整流程（误判 0% · 缺口止损 4/4）</b></span><b style="color:var(--emerald);">100% (20/20)</b></div><div class="bar-track"><div class="bar-fill fill-emerald" style="width:100%">100% · 0% 误判</div></div></div>
+        </div>
+        <div>
+          <h4 style="margin-bottom:10px; color:var(--cyan);">4 张真实 UCI 表（S01–S04）预生成回执理论上限</h4>
+          <div class="bar-row"><div class="bar-meta"><span>HY4 预生成回执 B vs 原表 A（耗时 / 积分）</span><b>降 77.14% / 降 96.23%</b></div><div class="bar-track"><div class="bar-fill fill-cyan" style="width:96%">14m00s → 3m12s · 343.83 → 12.96</div></div></div>
+          <div class="bar-row"><div class="bar-meta"><span>GLM 预生成回执 B vs 原表 A（耗时 / 积分）</span><b>降 64.83% / 降 94.48%</b></div><div class="bar-track"><div class="bar-fill fill-emerald" style="width:94%">6m58s → 2m27s · 62.11 → 3.43</div></div></div>
+          <div class="note-box" style="margin-top:18px;">
+            <b>口径严格区分：</b>上述 65%–77% 耗时与 94%–96% 积分降幅<b>仅限定于预生成回执实验</b>（不含取证开销）；R3b 实时基线（HY4 4/4、GLM 2/4 触发）暴露了 GLM 未触发问题，驱动了后续泛化与 <code>mode=open</code> 升级。
+          </div>
+        </div>
+      </div>`;
+  }
+}
+
+/* Scene 5 Security Console Animation */
+let secTimers = [];
+function playSecurity() {
+  secTimers.forEach(clearTimeout);
+  secTimers = [];
+  const el = document.getElementById('secConsole');
+  el.innerHTML = '';
+  const lines = [
+    ['c-muted', '$ ticket --inspect 24ef94e1046cc4ec94441cbd6a90fca1'],
+    ['c-cyan',  '-> [READ-ONLY] columns: col_01..col_04, rows: 600, plan_template: OK (started=False)'],
+    ['c-muted', '$ ticket --plan 24ef94e1046cc4ec94441cbd6a90fca1 \'{"dataset_hash":"...","requests":[...]}\''],
+    ['c-green', '-> [STDIO MCP] run=probe_cfa54cc5... | 4 receipts verified in 1.529s | session=A bound'],
+    ['c-muted', '$ [同会话并发去重] ticket --plan 24ef94... (session=A)'],
+    ['c-cyan',  '-> [DEDUP OK] reused=true | same ledger, 0 duplicate MCP execution'],
+    ['c-muted', '$ [跨会话重放攻击] ticket --plan 24ef94... (NEW window session=B)'],
+    ['c-rose',  '-> [BLOCKED!] ValueError: Cross-session reuse rejected; wrote invalidated.json'],
+    ['c-muted', '$ python -m workbuddy.audit_sessions --index issued_enabled.json --projects-dir ~/.workbuddy/projects'],
+    ['c-amber', '-> [OFFLINE AUDIT] status=invalidated | reason=cross_session_id_mismatch | errors=[]'],
+  ];
+  lines.forEach(([cls, txt], i) => {
+    secTimers.push(setTimeout(() => {
+      const div = document.createElement('div');
+      div.className = 'log-line ' + cls;
+      div.textContent = txt;
+      el.appendChild(div);
+    }, i * 420));
+  });
+}
+document.getElementById('runSecBtn').addEventListener('click', playSecurity);
+
+showScene(0);
+</script>
+</body>
+</html>

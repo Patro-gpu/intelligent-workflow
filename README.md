@@ -55,6 +55,29 @@ flowchart LR
 
 ---
 
+## 二（续）、真实公开表格与一般 Excel 开放自动规划实测（2026-12-18）
+
+在 20 案核心系统消融之外，项目进一步在 WorkBuddy 真实客户端上构建了受控单次盲测桥（[`workflows/blind_probe.py`](./workflows/blind_probe.py)）、一般 Excel 受限自动规划器（[`workflows/auto_planner.py`](./workflows/auto_planner.py)）、跨会话失效硬拦截与严格只读离线审计（[`workbuddy/audit_sessions.py`](./workbuddy/audit_sessions.py)），完成三层递进验证（各批次按版本独立计分，**绝不混并**）：
+
+1. **四张真实公开表（UCI CC BY 4.0：批发采购 S01、直播互动 S02、零售交易 S03、快递缺勤 S04）**：
+   - **预生成回执 A/B 对照**（16 会话 / 48 判断，结论均 12/12 正确）：相对读原表，预生成回执耗时下降 **64.83%–77.14%**、积分下降 **94.48%–96.23%**（*严格限定于预生成回执口径，不含取证开销*）。
+   - **R3b 预登记实时调用基线**（8 会话 / 24 判断，均正确、0 缓存复用）：HY4 触发 **4/4**，GLM-5.3-Flash 触发 **2/4**；通过只读后台会话审计定位到 GLM 在 S03/S04 路由至内置表格代理（单轮耗 120s/13.00 积分与 257s/15.05 积分），据此泛化了 `SKILL.md` 触发描述。
+2. **独立留出集（H01 电商促销审计 600 行 + H02 SaaS 账单审计 800 行，`mode=open` 无预登记开放规划）**：
+   - **v1 → v2 工程闭环**：初版 `holdout-demo-v1` 触发率升至 **4/4（100%）**、0 重复计算、0 误判，但暴露开放计划缺 JSON 模板（GLM H01 严格不读源码、试错后诚实拒答）与 `inspect_data` 投影校验瑕疵；修复并冻结于 `96b990d` 后，`holdout-demo-v2` 总耗时从 `580s → 177s`（**-69.5%**）、总积分从 `39.55 → 18.68`（**-52.8%**）、报错 `22 → 0`、读源码 `3/4 → 0/4`、**16/16 全绿**。
+   - **冻结 v2（实时 `mode=open` 现场取证）vs 双同伴独立原生对照组（8 会话 / 32 判断）**：
+
+| 模型 | 组别 | H01（耗时 / 积分） | H02（耗时 / 积分） | 合计耗时（降幅） | 合计积分（降幅） | 标签正确 | 理由/口径瑕疵 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **HY4** | 双同伴原生均值 *(同伴1 / 同伴2)* | 86.5s / 8.19 | 75.0s / 7.48 | 161.5s *(171s / 152s)* | 15.67 *(14.77 / 16.56)* | 16/16 | 0 *(同伴2自报 `claude-opus-6`)* |
+| **HY4** | **数证 `mode=open` v2** | **47s / 7.50** | **44s / 7.17** | **91s（降 43.7%）** | **14.67（降 6.4%）** | **8/8** | **0** *(触发 2/2，重复 0)* |
+| **GLM-5.3-Flash** | 双同伴原生均值 *(同伴1 / 同伴2)* | 169.0s / 3.37 | 103.5s / 16.55 | 272.5s *(315s / 230s)* | 19.92 *(33.80 / 6.03)* | 16/16 | **1** *(同伴2 H01Q2 误用 2.5%/97.5%)* |
+| **GLM-5.3-Flash** | **数证 `mode=open` v2** | **42s / 1.95** | **44s / 2.06** | **86s（降 68.4%）** | **4.01（降 79.9%）** | **8/8** | **0** *(触发 2/2，重复 0)* |
+| **双模型合计** | **数证 v2 vs 原生均值** | — | — | **177s vs 434s（降 59.2%）** | **18.68 vs 35.58（降 47.5%）** | **100%** | **数证 0 瑕疵 / 0 长尾爆表** |
+
+> **关键发现与口径边界**：（1）即使包含现场 `--inspect` + `--plan` + 真实 stdio MCP（1.3–2.8s）全链路开销，开放自动规划仍实现 **43.7%–68.4% 端到端提速**，并消除原生表格代理的长尾算力失控（同伴 1 GLM H02 单轮飙升至 31.35 积分）；（2）在 `H01Q2`（双侧 5% 缩尾）上，原生自由代码出现口径漂移（71.77% / 71.00% 及同伴 2 GLM 误用 2.5%/97.5% 推导出按组 4.81% 反转错误），而数证两款模型均调用确定性 `winsorize_5pct` 得到跨模型比特级一致的 `70.4714%`（`ev_ee9026cf7d17`）；（3）原生与数证标签均 100% 正确，**本留出批次不宣称标签准确率提升**，且跨设备积分倍率未完全对齐、**积分不折算 Token**。
+
+---
+
 ## 三、四人组分工与 4 个独立个人 Skill 映射表
 
 > 全部 4 个 Skill 均按 Agent Skills 开放规范组织于 `.agents/skills/shuzheng-*/SKILL.md`（目录名与 `name` 严格一致，兼容 Codex / WorkBuddy / OpenClaw 及 Windows / macOS / Linux），脱离主工作流均可独立运行。
@@ -132,3 +155,8 @@ streamlit run app/dashboard.py
 - **四人协作 Git 分支与 PR 任务卡**：[`docs/team_collaboration_plan.md`](./docs/team_collaboration_plan.md)
 - **离线全量消融实测报告与 `--live` 运行前清单**：[`docs/ablation_results_offline.md`](./docs/ablation_results_offline.md)
 - **真实脱敏数字经济业务案例来源与合规说明**：[`data/fixtures/SOURCES.md`](./data/fixtures/SOURCES.md)
+- **WorkBuddy 单次取证、跨会话防重与只读离线审计**：[`workbuddy/README.md`](./workbuddy/README.md)
+- **留出集同条件配对实验方案与发包评核工具**：[`docs/HOLDOUT_PAIRED_STUDY.md`](./docs/HOLDOUT_PAIRED_STUDY.md)
+- **离线交互式课堂动画演示页（浏览器直接打开）**：[`docs/demo_animation.html`](./docs/demo_animation.html)
+- **2 分钟课堂离线稳态 Live Demo 脚本**：[`scripts/demo_classroom.py`](./scripts/demo_classroom.py)
+- **同伴 / 6.3 Astra 展示视频制作完整资料包**：[`docs/VIDEO_PRODUCTION_BRIEF.md`](./docs/VIDEO_PRODUCTION_BRIEF.md)
